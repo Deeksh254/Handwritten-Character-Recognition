@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hcr
+      POSTGRES_PASSWORD: hcr
+      POSTGRES_DB: hcr
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hcr -d hcr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  api:
+    build: .
+    environment:
+      HCR_ENVIRONMENT: production
+      HCR_DATABASE_URL: postgresql+asyncpg://hcr:hcr@db:5432/hcr
+      HCR_API_KEYS: ${HCR_API_KEYS:-web:change-me-in-env}
+      HCR_ADMIN_KEY: ${HCR_ADMIN_KEY:-change-me-admin-key}
+      HCR_CRNN_CHECKPOINT: ${HCR_CRNN_CHECKPOINT:-runs/crnn/best.pt}
+      HCR_RATE_LIMIT_REQUESTS: ${HCR_RATE_LIMIT_REQUESTS:-60}
+      HCR_ANONYMOUS_RATE_LIMIT_REQUESTS: ${HCR_ANONYMOUS_RATE_LIMIT_REQUESTS:-30}
+      HCR_CORS_ORIGINS: ${HCR_CORS_ORIGINS:-*}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount a trained checkpoint so the model can be updated without rebuilding.
+      - ./runs:/app/runs:ro
+    restart: unless-stopped
+
+volumes:
+  pgdata:

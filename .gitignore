@@ -14,3 +14,10 @@ debug/
 binary.png
 
 *.bak
+
+# API service
+.env
+*.db
+*.sqlite3
+.pytest_cache/
+.ruff_cache/

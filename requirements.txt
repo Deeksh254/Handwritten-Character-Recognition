@@ -10,3 +10,13 @@ accelerate>=0.28
 jiwer>=3.0,<5
 scikit-image>=0.24
 scikit-learn>=1.4
+
+# FastAPI service (see requirements-api.txt for the API-only set used in CI)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy[asyncio]>=2.0
+asyncpg>=0.29
+aiosqlite>=0.20
+pydantic-settings>=2.2
+prometheus-client>=0.20
+python-multipart>=0.0.9

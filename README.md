@@ -14,7 +14,12 @@ Recognise handwritten digits and letters using image processing + deep learning.
 
 ```
 handwritten-char-recognition/
-├── app.py              # Gradio web demo
+├── app.py              # Gradio demo (local experimentation)
+├── api/                # FastAPI service: predict, jobs, feedback, keys, metrics
+├── web/                # Redesigned web client served by the API
+├── tests/              # API tests (in-memory SQLite, fake recogniser)
+├── Dockerfile          # CPU-only API image
+├── docker-compose.yml  # API + Postgres
 ├── smoke_test.py       # CNN, CRNN, HOG, and preprocessing smoke checks
 ├── hcr/
 │   ├── data.py         # MNIST/EMNIST loading, orientation fix, train/val/test split
@@ -43,6 +48,92 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
+
+## Backend service (FastAPI)
+
+The production-facing service lives in `api/` and serves a self-contained web client
+from `web/`. It uses the same CRNN checkpoint as the Gradio demo, with Postgres for
+feedback, issued API keys and async jobs.
+
+```bash
+pip install -r requirements.txt          # includes the API and ML stack
+uvicorn api.main:app --reload            # http://127.0.0.1:8000
+```
+
+Without a trained checkpoint the service still boots, reports `model_ready: false` on
+`/health`, and returns `503` from recognition until
+`runs/crnn/best.pt` exists. For API-only work (docs, tests) use
+`pip install -r requirements-api.txt`; torch and OpenCV are imported lazily.
+
+**Endpoints**
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/` | Web client (upload/draw, confidence, annotated result, feedback) |
+| GET | `/docs` | OpenAPI / Swagger UI |
+| GET | `/health` | Liveness, database and model status |
+| GET | `/metrics` | Prometheus exposition |
+| GET | `/v1/models` | Recogniser metadata |
+| POST | `/v1/predict` | Synchronous recognition (multipart image + mode) |
+| POST | `/v1/jobs` | Queue recognition, returns `202` with a job id |
+| GET | `/v1/jobs/{id}` | Job status and result |
+| POST | `/v1/feedback` | Public feedback (1-5 rating + comment), rate limited per IP |
+| GET | `/v1/feedback` | Feedback stats and recent entries (key required) |
+| POST/GET/DELETE | `/v1/admin/keys` | Issue, list and revoke API keys (admin key required) |
+
+Modes are `single`, `word`, and `paragraph`; `Word / Line` and `Paragraph / Page` are
+accepted as aliases. Uploads are validated by content type, decoded size (413 above
+`HCR_MAX_UPLOAD_BYTES`), and decodability (422). Recognition failures return `503`
+when the checkpoint is missing and `500` otherwise, and every response carries an
+`X-Request-ID`.
+
+**API keys and rate limiting**
+
+Set `HCR_API_KEYS="label:key,label:key"` (or issue keys with
+`POST /v1/admin/keys` using `HCR_ADMIN_KEY`). Only SHA-256 digests are stored. When
+`HCR_ENVIRONMENT=production`, a key is mandatory; locally, requests fall back to a
+rate-limited anonymous tier so the web client works out of the box. Limits are
+sliding windows per identity (`HCR_RATE_LIMIT_REQUESTS` per
+`HCR_RATE_LIMIT_WINDOW_SECONDS`) and responses include `X-RateLimit-*` headers plus
+`Retry-After` on `429`. The limiter is in-process: run one worker per instance, or
+move it to Redis before scaling horizontally.
+
+**Async jobs**
+
+`POST /v1/jobs` stores the upload in Postgres and returns immediately; a background
+worker claims queued rows (`FOR UPDATE SKIP LOCKED` on Postgres), runs recognition in a
+thread pool, and writes the result back. Poll `GET /v1/jobs/{id}`; jobs are scoped to
+the key (or anonymous IP) that created them.
+
+**Metrics**
+
+`/metrics` exposes request counts and latency by route, prediction outcomes and
+confidence histograms, job transitions and queue depth, feedback counts by rating, and
+rate-limit rejections — ready for Prometheus/Grafana.
+
+**Docker and deployment**
+
+```bash
+docker compose up --build        # API on :8000, Postgres on :5432
+```
+
+The image installs CPU-only PyTorch and needs a checkpoint: mount a trained
+`runs/crnn/best.pt` into `/app/runs` (compose already does this read-only). Run one
+uvicorn worker per container. `.github/workflows/ci.yml` lints, runs the API tests,
+builds the image on every PR, and on `main`/tags publishes
+`ghcr.io/<owner>/<repo>` and calls `DEPLOY_HOOK_URL` when that secret is configured
+(any platform that accepts a POST webhook) — deploy the published image wherever you
+host containers and point `HCR_DATABASE_URL` at a managed Postgres.
+
+**Tests**
+
+```bash
+pip install -r requirements-test.txt
+pytest
+```
+
+The suite uses in-memory SQLite and a fake recogniser, so it runs without torch,
+OpenCV, or a trained checkpoint.
 
 ## Usage
 
@@ -153,8 +244,9 @@ CRNN checkpoints, and row-level real predictions go to `runs/benchmarks/crnn_com
 **5. Web app**
 
 ```bash
-python app.py              # http://127.0.0.1:7860
-python app.py --share      # also create a temporary public link
+uvicorn api.main:app --port 8000   # FastAPI + redesigned client: http://127.0.0.1:8000
+python app.py                      # optional Gradio demo: http://127.0.0.1:7860
+python app.py --share              # Gradio + temporary public link
 ```
 
 All app modes use the same CRNN checkpoint: single-character input is treated as a

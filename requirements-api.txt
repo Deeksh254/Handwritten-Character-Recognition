@@ -1,0 +1,13 @@
+# API layer without the ML stack. Inference imports torch lazily, so the service
+# boots (and its tests run) without PyTorch; OpenCV is needed to validate uploads.
+# Production images install requirements.txt instead so the model can actually load.
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy[asyncio]>=2.0
+asyncpg>=0.29
+aiosqlite>=0.20
+pydantic-settings>=2.2
+prometheus-client>=0.20
+python-multipart>=0.0.9
+numpy>=1.24
+opencv-python-headless>=4.8

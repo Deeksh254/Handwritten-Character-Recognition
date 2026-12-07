@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HCR — Handwritten Character Recognition</title>
+  <meta name="description" content="Recognise handwritten characters, words and pages with a CRNN + CTC model." />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="glow glow-a" aria-hidden="true"></div>
+  <div class="glow glow-b" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M7 24c2.6-9.4 5.2-13.2 8-11.4 2.3 1.5-.6 9.2 2 10.2 2.3.9 4-5.4 6.4-4.6 1.6.5.9 3.6 2.6 3.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="24.5" cy="7.5" r="2.2" fill="currentColor"/>
+        </svg>
+      </span>
+      <span class="brand-text"><strong>HCR</strong><small>Handwriting recognition</small></span>
+    </a>
+    <nav class="topnav">
+      <span class="server-state" id="serverState" title="Checking service…">
+        <span class="dot"></span><span id="serverLabel">connecting</span>
+      </span>
+      <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
+      <button class="ghost small" id="openKey" type="button">API key</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> CRNN · CTC · FastAPI</p>
+      <h1>Read handwriting<br /><span class="grad">instantly.</span></h1>
+      <p class="lede">
+        Drop in a photo or draw right here. One model handles single characters,
+        words and full pages — with per-line confidence so you know what to trust.
+      </p>
+      <ul class="chips" aria-label="Capabilities">
+        <li>Single character</li>
+        <li>Words &amp; lines</li>
+        <li>Multi-line pages</li>
+        <li>Async job API</li>
+      </ul>
+    </section>
+
+    <section class="workspace">
+      <!-- ── input ─────────────────────────────────────────────── -->
+      <div class="panel panel-input">
+        <div class="tabs" role="tablist" aria-label="Input method">
+          <button class="tab is-active" data-tab="upload" role="tab" aria-selected="true" type="button">Upload</button>
+          <button class="tab" data-tab="draw" role="tab" aria-selected="false" type="button">Draw</button>
+          <span class="tab-ink" aria-hidden="true"></span>
+        </div>
+
+        <div class="tabpane is-active" data-pane="upload">
+          <label class="dropzone" id="dropzone" for="fileInput">
+            <span class="dropzone-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48" fill="none">
+                <rect x="6" y="9" width="36" height="30" rx="6" stroke="currentColor" stroke-width="2"/>
+                <path d="M14 32l8-9 6 6 4-4 6 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="18" cy="18" r="2.6" fill="currentColor"/>
+              </svg>
+            </span>
+            <span class="dropzone-title">Drop an image or <em>browse</em></span>
+            <span class="dropzone-hint">PNG, JPEG, WebP · up to 8 MB</span>
+            <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" hidden />
+          </label>
+          <div class="preview" id="previewWrap" hidden>
+            <img id="preview" alt="Selected handwriting preview" />
+            <div class="preview-meta">
+              <span id="fileName">image.png</span>
+              <button class="ghost tiny" id="removeFile" type="button">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tabpane" data-pane="draw">
+          <div class="canvas-frame">
+            <canvas id="canvas" aria-label="Drawing canvas for handwriting"></canvas>
+          </div>
+          <div class="draw-tools">
+            <label class="brush">
+              <span>Brush</span>
+              <input id="brush" type="range" min="2" max="10" value="4" step="1" />
+            </label>
+            <button class="ghost tiny" id="clearCanvas" type="button">Clear canvas</button>
+          </div>
+        </div>
+
+        <fieldset class="field-group">
+          <legend>Recognition mode</legend>
+          <div class="modes">
+            <label class="mode"><input type="radio" name="mode" value="single" checked /><span>Single character</span></label>
+            <label class="mode"><input type="radio" name="mode" value="word" /><span>Word / line</span></label>
+            <label class="mode"><input type="radio" name="mode" value="paragraph" /><span>Paragraph / page</span></label>
+          </div>
+        </fieldset>
+
+        <details class="advanced">
+          <summary>Advanced preprocessing</summary>
+          <div class="advanced-body">
+            <label class="switch-row">
+              <span>Invert (light ink on dark background)</span>
+              <input id="invert" type="checkbox" />
+            </label>
+            <label class="slider-row">
+              <span>Stroke thickening</span>
+              <input id="dilate" type="range" min="0" max="3" value="1" step="1" />
+              <output id="dilateOut">1</output>
+            </label>
+            <p class="hint">Thicker strokes can help thin pen scans; 0 disables dilation.</p>
+          </div>
+        </details>
+
+        <div class="actions">
+          <button class="primary" id="recognise" type="button">
+            <span class="btn-label">Recognise handwriting</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+          <button class="ghost" id="reset" type="button">Reset</button>
+        </div>
+      </div>
+
+      <!-- ── output ────────────────────────────────────────────── -->
+      <div class="panel panel-result" aria-live="polite">
+        <div class="result-head">
+          <span class="status-pill" id="statusPill">Ready</span>
+          <span class="timing" id="timing"></span>
+        </div>
+
+        <div class="empty" id="emptyState">
+          <div class="empty-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none">
+              <path d="M14 46c4-16 8-23 12-20 3.6 2.6-1 16 3.2 17.8 3.6 1.6 6.4-9.6 10.4-8.2 2.6.9 1.4 6.4 4.2 6.8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <rect x="6" y="6" width="52" height="52" rx="14" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 6" opacity=".55"/>
+            </svg>
+          </div>
+          <p class="empty-title">Nothing recognised yet</p>
+          <p class="empty-text">Upload or draw something, then press <strong>Recognise</strong>. Results appear here with a confidence score and an annotated copy.</p>
+        </div>
+
+        <div class="result-body" id="resultBody" hidden>
+          <div class="measure">
+            <div class="measure-head"><span>Confidence</span><strong id="confidenceValue">—</strong></div>
+            <div class="meter"><span id="confidenceBar"></span></div>
+            <p class="hint" id="confidenceHint">Mean per-token probability.</p>
+          </div>
+
+          <div class="text-output">
+            <div class="text-output-head">
+              <span>Recognised text</span>
+              <div class="text-actions">
+                <button class="ghost tiny" id="copyText" type="button">Copy</button>
+                <button class="ghost tiny" id="downloadAnnotated" type="button">Save image</button>
+              </div>
+            </div>
+            <pre id="textOut" tabindex="0"></pre>
+          </div>
+
+          <figure class="annotated" id="annotatedWrap" hidden>
+            <img id="annotated" alt="Annotated recognition result" />
+            <figcaption>Detected regions</figcaption>
+          </figure>
+
+          <div class="lines" id="lines" hidden>
+            <h3>Line details</h3>
+            <ul id="lineList"></ul>
+          </div>
+
+          <div class="warnings" id="warnings" hidden>
+            <h3>Notes</h3>
+            <ul id="warningList"></ul>
+          </div>
+        </div>
+
+        <div class="error-box" id="errorBox" hidden role="alert">
+          <strong>Could not recognise that</strong>
+          <p id="errorMessage"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── feedback ────────────────────────────────────────────── -->
+    <section class="panel feedback">
+      <div class="feedback-copy">
+        <h2>How did it do?</h2>
+        <p>Your rating helps track real-world accuracy. Comments are stored with the prediction you just saw.</p>
+      </div>
+      <form id="feedbackForm" class="feedback-form">
+        <div class="stars" role="radiogroup" aria-label="Rating out of five">
+          <label><input type="radio" name="rating" value="1" /><span aria-hidden="true">★</span><em>1</em></label>
+          <label><input type="radio" name="rating" value="2" /><span aria-hidden="true">★</span><em>2</em></label>
+          <label><input type="radio" name="rating" value="3" /><span aria-hidden="true">★</span><em>3</em></label>
+          <label><input type="radio" name="rating" value="4" /><span aria-hidden="true">★</span><em>4</em></label>
+          <label><input type="radio" name="rating" value="5" /><span aria-hidden="true">★</span><em>5</em></label>
+        </div>
+        <textarea id="feedbackMessage" maxlength="2000" rows="3" placeholder="What was right or wrong? (optional)"></textarea>
+        <div class="feedback-actions">
+          <button class="primary small" type="submit">Send feedback</button>
+          <p class="hint" id="feedbackStatus" role="status"></p>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>CRNN + CTC recogniser · FastAPI backend · Prometheus metrics</p>
+    <nav>
+      <a href="/docs">OpenAPI docs</a>
+      <a href="/health">Health</a>
+      <a href="/metrics">Metrics</a>
+    </nav>
+  </footer>
+
+  <dialog class="key-dialog" id="keyDialog">
+    <form method="dialog">
+      <h2>API key</h2>
+      <p class="hint">Stored only in this browser and sent as <code>X-API-Key</code>. Leave empty on a local development server.</p>
+      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="hcr_…" />
+      <div class="dialog-actions">
+        <button class="ghost" value="cancel" type="submit">Cancel</button>
+        <button class="primary small" id="saveKey" value="save" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
