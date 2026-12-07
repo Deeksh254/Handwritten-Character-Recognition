@@ -7,7 +7,8 @@ Recognise handwritten digits and letters using image processing + deep learning.
 - **Character baseline:** SE-ResNet CharCNN remains available for isolated-character CLI prediction and comparison
 - **Text baseline:** TrOCR `base-handwritten` remains available for CLI line recognition and comparison
 - **Comparison baseline:** HOG (Histogram of Oriented Gradients) features with a multiclass linear SVM trained on the same MNIST/EMNIST splits
-- **Web app:** Gradio UI (`app.py`) uses one CRNN checkpoint for every recognition mode
+- **API service:** FastAPI (`api/`) exposes recognition, async jobs, feedback and Prometheus metrics with API keys and rate limiting
+- **Web app:** Gradio UI (`app.py`) for local experimentation; the production client in `web/` is served by the API at `/`
 - **Evaluation:** CER/WER evaluation and a manifest-driven TrOCR fine-tuning workflow for labeled line images
 
 ## Project structure
@@ -15,11 +16,23 @@ Recognise handwritten digits and letters using image processing + deep learning.
 ```
 handwritten-char-recognition/
 ├── app.py              # Gradio demo (local experimentation)
-├── api/                # FastAPI service: predict, jobs, feedback, keys, metrics
-├── web/                # Redesigned web client served by the API
+├── api/                # FastAPI service
+│   ├── main.py         # routes, middleware and app factory
+│   ├── inference.py    # lazy CRNN engine + image decoding
+│   ├── security.py     # API keys and sliding-window rate limiting
+│   ├── worker.py       # Postgres-backed async job worker
+│   ├── db.py           # async SQLAlchemy engine and sessions
+│   ├── models.py       # api_keys, feedback and jobs tables
+│   ├── schemas.py      # request/response models and mode validation
+│   ├── metrics.py      # Prometheus counters and histograms
+│   └── config.py       # HCR_* settings
+├── web/                # Web client served by the API
 ├── tests/              # API tests (in-memory SQLite, fake recogniser)
 ├── Dockerfile          # CPU-only API image
 ├── docker-compose.yml  # API + Postgres
+├── requirements-api.txt   # API-only dependencies (no PyTorch)
+├── requirements-test.txt  # API tests (pytest + httpx)
+├── pyproject.toml      # ruff and pytest configuration
 ├── smoke_test.py       # CNN, CRNN, HOG, and preprocessing smoke checks
 ├── hcr/
 │   ├── data.py         # MNIST/EMNIST loading, orientation fix, train/val/test split
@@ -63,7 +76,50 @@ uvicorn api.main:app --reload            # http://127.0.0.1:8000
 Without a trained checkpoint the service still boots, reports `model_ready: false` on
 `/health`, and returns `503` from recognition until
 `runs/crnn/best.pt` exists. For API-only work (docs, tests) use
-`pip install -r requirements-api.txt`; torch and OpenCV are imported lazily.
+`pip install -r requirements-api.txt`: PyTorch is imported lazily on first inference
+(OpenCV is included to validate uploads).
+
+**How it fits together**
+
+```
+browser (web/)
+   │  POST /v1/predict, /v1/jobs, /v1/feedback
+   ▼
+FastAPI (api/main.py)
+   ├─ api key ──▶ rate limiter (sliding window)
+   ├─ CRNNEngine (api/inference.py) ──▶ PyTorch checkpoint (lazy loaded)
+   ├─ /v1/jobs ──▶ Postgres queue ──▶ background worker (api/worker.py)
+   ├─ /v1/feedback ──▶ Postgres
+   └─ /metrics ──▶ Prometheus exposition
+```
+
+- `api/main.py` builds the app, adds middleware and mounts the static client.
+- `api/inference.py` wraps the checkpoint; torch is only imported on first inference.
+- `api/security.py` resolves keys (environment or database) and enforces per-identity limits.
+- `api/worker.py` consumes jobs; `api/db.py` owns the async engine and sessions.
+
+**Request examples**
+
+```bash
+# Synchronous recognition
+curl -X POST http://127.0.0.1:8000/v1/predict \
+  -H "X-API-Key: local-dev-key" \
+  -F "file=@samples/word.png" -F "mode=word" -F "dilate=1"
+
+# Queue a page and poll for the result
+curl -X POST http://127.0.0.1:8000/v1/jobs \
+  -H "X-API-Key: local-dev-key" \
+  -F "file=@samples/sentence.png" -F "mode=paragraph"
+curl http://127.0.0.1:8000/v1/jobs/<job-id> -H "X-API-Key: local-dev-key"
+
+# Public feedback
+curl -X POST http://127.0.0.1:8000/v1/feedback \
+  -H "Content-Type: application/json" \
+  -d '{"rating": 5, "message": "Read my notes correctly", "page": "web"}'
+```
+
+A prediction returns `text`, per-line `confidence`, `warnings`, an optional
+`annotated_image` data URL, `processing_ms` and the `request_id`.
 
 **Endpoints**
 
@@ -82,10 +138,31 @@ Without a trained checkpoint the service still boots, reports `model_ready: fals
 | POST/GET/DELETE | `/v1/admin/keys` | Issue, list and revoke API keys (admin key required) |
 
 Modes are `single`, `word`, and `paragraph`; `Word / Line` and `Paragraph / Page` are
-accepted as aliases. Uploads are validated by content type, decoded size (413 above
+accepted as aliases. Uploads are validated by content type (415), size (413 above
 `HCR_MAX_UPLOAD_BYTES`), and decodability (422). Recognition failures return `503`
 when the checkpoint is missing and `500` otherwise, and every response carries an
 `X-Request-ID`.
+
+**Configuration**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HCR_ENVIRONMENT` | `development` | `production` always requires an API key |
+| `HCR_DATABASE_URL` | local SQLite `data/hcr.db` | Postgres in deployment (`postgresql+asyncpg://…`) |
+| `HCR_CRNN_CHECKPOINT` | `runs/crnn/best.pt` | Recogniser checkpoint |
+| `HCR_API_KEYS` | empty | `label:key` pairs allowed to call the API |
+| `HCR_ADMIN_KEY` | empty | Unlocks `/v1/admin/keys` |
+| `HCR_RATE_LIMIT_REQUESTS` | `60` | Requests per key per window |
+| `HCR_ANONYMOUS_RATE_LIMIT_REQUESTS` | `30` | Requests per anonymous IP per window |
+| `HCR_RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
+| `HCR_MAX_UPLOAD_BYTES` | `8388608` | Upload cap (8 MB) |
+| `HCR_MAX_IMAGE_SIDE` | `2000` | Images are downscaled above this side |
+| `HCR_CORS_ORIGINS` | `*` | Allowed browser origins, comma separated |
+| `HCR_JOB_POLL_INTERVAL_SECONDS` | `0.5` | Worker poll interval |
+| `HCR_DATABASE_ECHO` | `false` | Log SQL statements |
+
+`DATABASE_URL` is also read, so managed Postgres providers work without renaming it.
+See `.env.example` for a copy-paste template.
 
 **API keys and rate limiting**
 
@@ -125,6 +202,20 @@ builds the image on every PR, and on `main`/tags publishes
 (any platform that accepts a POST webhook) — deploy the published image wherever you
 host containers and point `HCR_DATABASE_URL` at a managed Postgres.
 
+Compose falls back to `web:change-me-in-env` and `change-me-admin-key` only when
+`HCR_API_KEYS` / `HCR_ADMIN_KEY` are unset. Treat those as local placeholders: set real
+values (or provide them from your platform's secret store) before exposing the service.
+
+To run against Postgres without Docker:
+
+```bash
+export HCR_DATABASE_URL="postgresql+asyncpg://hcr:hcr@localhost:5432/hcr"
+uvicorn api.main:app --host 0.0.0.0 --port 8000
+```
+
+The `api_keys`, `feedback` and `jobs` tables are created at startup. There are no
+schema migrations yet; add Alembic before changing columns on a live deployment.
+
 **Tests**
 
 ```bash
@@ -132,8 +223,8 @@ pip install -r requirements-test.txt
 pytest
 ```
 
-The suite uses in-memory SQLite and a fake recogniser, so it runs without torch,
-OpenCV, or a trained checkpoint.
+The suite uses in-memory SQLite and a fake recogniser, so it runs without PyTorch or a
+trained checkpoint.
 
 ## Usage
 
