@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+/data/
+/runs/
+*.pt
+*.pth
+
+out*.png
+debug/
+binary.png
+
+*.bak
