@@ -41,7 +41,7 @@ def main():
         "2M": 2_000_000,
         "4M": 4_000_000,
     }
-    num_classes = 80  # Placeholder; update once IAM vocabulary is built
+    num_classes = 79  # Placeholder; update once IAM vocabulary is built
     results = {}
 
     print(f"{'Budget':<8} {'Model':<8} {'Hidden':<8} {'Params':>12}")
