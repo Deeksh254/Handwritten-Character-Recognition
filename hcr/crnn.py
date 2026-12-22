@@ -1,298 +1,240 @@
-"""CRNN (CNN + bidirectional LSTM/GRU + CTC) for words and character sequences.
+"""Configurable CRNN (CNN + optional bidirectional RNN + CTC) for text lines.
 
-There is no handwritten *word* dataset bundled with torchvision, so this script builds
-synthetic "words" by stitching random EMNIST characters side by side. It demonstrates the
-sequence-modelling pipeline; swap SyntheticWords for IAM (or any word dataset) for real text.
+Options used by the matched-budget research pipeline:
 
-Train:    python -m hcr.crnn --dataset balanced --rnn gru --epochs 10
-Predict:  python -m hcr.crnn --predict word.png --checkpoint runs/crnn/best.pt
+* ``cnn_width`` scales all four CNN channel widths (0.5 halves them; rounded to
+  a multiple of 8). The full-width CNN alone is 960,768 parameters.
+* ``hidden`` / ``num_layers`` set the recurrent stack; ``rnn_type="none"``
+  gives the CNN + linear baseline.
+* ``frontend="pixel"`` (:class:`PixelCRNN`) is the raw-pixel BiGRU baseline:
+  each image column is one frame and no CNN is used.
+
+The spatial height is collapsed with an adaptive max pool that keeps the time
+axis (``T = W / 4`` for the CNN, ``T = W`` for raw pixels), so 32 px and 64 px
+tall lines both work. Checkpoints saved by ``research.train`` store the model
+config; :func:`load_crnn` rebuilds the model and restores the weights.
 """
-import argparse
-import platform
+from __future__ import annotations
+
 from pathlib import Path
 
-import cv2
-import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, Dataset
 
-from .data import CLASSES, build_dataset
-from .preprocess import load_gray, to_binary
-from .utils import get_device, set_seed
-
-# Windows DataLoader workers deadlock when spawned from a module entry-point.
-_DEFAULT_WORKERS = 0 if platform.system() == "Windows" else 2
+RNN_TYPES = ("gru", "lstm", "none")
+CNN_ARCHS = ("standard", "depthwise")
 
 
-def trim_columns(img: torch.Tensor) -> torch.Tensor:
-    """Remove empty columns left/right of a (1, H, W) character."""
-    cols = (img[0].max(dim=0).values > 0.1).nonzero()
-    if len(cols) == 0:
-        return img[:, :, :4]
-    return img[:, :, int(cols.min()):int(cols.max()) + 1]
+# ──────────────────────────────────────────────────────────────────────────────
+# CNN backbone
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _scaled(width: float, base: int) -> int:
+    """Scale a channel count by ``width`` and round to a multiple of 8 (min 8)."""
+    return max(8, int(round(base * width / 8.0)) * 8)
 
 
-class SyntheticWords(Dataset):
-    """Random 'words' built from EMNIST characters. Labels are class index + 1 (0 = CTC blank)."""
-
-    def __init__(self, base, size, min_len=3, max_len=6, max_gap=4, deterministic=False, seed=0):
-        self.base, self.size = base, size
-        self.min_len, self.max_len, self.max_gap = min_len, max_len, max_gap
-        self.width = max_len * (28 + max_gap)  # 192 for defaults, divisible by 4
-        self.deterministic, self.seed = deterministic, seed
-
-    def __len__(self):
-        return self.size
-
-    def __getitem__(self, i):
-        rng = np.random.default_rng(self.seed + i if self.deterministic else None)
-        n = int(rng.integers(self.min_len, self.max_len + 1))
-        pieces, labels = [], []
-        for k in rng.integers(0, len(self.base), size=n):
-            img, y = self.base[int(k)]
-            pieces.append(trim_columns(img))
-            labels.append(int(y) + 1)
-            pieces.append(torch.zeros(1, 28, int(rng.integers(1, self.max_gap + 1))))
-        canvas = torch.cat(pieces[:-1], dim=2)[:, :, :self.width]
-        pad = self.width - canvas.shape[2]
-        canvas = nn.functional.pad(canvas, (0, pad))
-        target = torch.tensor(labels, dtype=torch.long)
-        return canvas, target, len(labels)
+def cnn_channels(cnn_width: float = 1.0) -> tuple[int, int, int, int]:
+    """Channel widths of the four convolutional blocks."""
+    if cnn_width <= 0:
+        raise ValueError("cnn_width must be positive")
+    c1, c2, c3, c4 = (_scaled(cnn_width, base) for base in (64, 128, 256, 256))
+    return c1, c2, c3, c4
 
 
-def collate(batch):
-    imgs, targets, lengths = zip(*batch)
-    return torch.stack(imgs), torch.cat(targets), torch.tensor(lengths, dtype=torch.long)
+class _DepthwiseSeparableConv(nn.Module):
+    """Depthwise 3x3 + pointwise 1x1 convolution (lightweight fallback front end)."""
 
-
-class CRNN(nn.Module):
-    def __init__(self, num_classes: int, hidden: int = 128, rnn_type: str = "gru"):
+    def __init__(self, in_channels: int, out_channels: int):
         super().__init__()
-        if rnn_type not in {"lstm", "gru"}:
-            raise ValueError(f"Unsupported recurrent layer: {rnn_type}")
-        recurrent_layer = nn.GRU if rnn_type == "gru" else nn.LSTM
-        self.rnn_type = rnn_type
-        self.cnn = nn.Sequential(
-            nn.Conv2d(1, 64, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),        # 14 x W/2
-            nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),      # 7 x W/4
-            nn.Conv2d(128, 256, 3, padding=1), nn.BatchNorm2d(256), nn.ReLU(True),
-            nn.MaxPool2d((2, 1)),                                                     # 3 x W/4
-            nn.Conv2d(256, 256, 3, padding=1), nn.BatchNorm2d(256), nn.ReLU(True),
-            nn.MaxPool2d((3, 1)),                                                     # 1 x W/4
+        self.depthwise = nn.Conv2d(in_channels, in_channels, 3, padding=1, groups=in_channels)
+        self.pointwise = nn.Conv2d(in_channels, out_channels, 1)
+        self.bn = nn.BatchNorm2d(out_channels)
+        self.act = nn.ReLU(True)
+
+    def forward(self, x):
+        return self.act(self.bn(self.pointwise(self.depthwise(x))))
+
+
+def build_cnn(cnn_width: float = 1.0, cnn_arch: str = "standard") -> nn.Sequential:
+    """Build the convolutional front end.
+
+    The adaptive pool collapses height but keeps every time step, so the same
+    module accepts lines of any height divisible by 8 (32 px, 64 px, ...).
+    """
+    if cnn_arch not in CNN_ARCHS:
+        raise ValueError(f"Unsupported CNN architecture: {cnn_arch}")
+    c1, c2, c3, c4 = cnn_channels(cnn_width)
+    if cnn_arch == "standard":
+        return nn.Sequential(
+            nn.Conv2d(1, c1, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),
+            nn.Conv2d(c1, c2, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),
+            nn.Conv2d(c2, c3, 3, padding=1), nn.BatchNorm2d(c3), nn.ReLU(True),
+            nn.MaxPool2d((2, 1)),
+            nn.Conv2d(c3, c4, 3, padding=1), nn.BatchNorm2d(c4), nn.ReLU(True),
+            nn.AdaptiveMaxPool2d((1, None)),  # collapse height, keep time T = W/4
         )
-        self.rnn = recurrent_layer(256, hidden, num_layers=2, bidirectional=True,
-                      batch_first=True, dropout=0.2)
-        self.fc = nn.Linear(hidden * 2, num_classes + 1)  # +1 for CTC blank at index 0
+    return nn.Sequential(
+        nn.Conv2d(1, c1, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),
+        _DepthwiseSeparableConv(c1, c2), nn.MaxPool2d(2, 2),
+        _DepthwiseSeparableConv(c2, c3), nn.MaxPool2d((2, 1)),
+        _DepthwiseSeparableConv(c3, c4), nn.AdaptiveMaxPool2d((1, None)),
+    )
 
-    def forward(self, x):                       # x: (B, 1, 28, W)
-        f = self.cnn(x).squeeze(2).permute(0, 2, 1)   # (B, T, 256), T = W/4
-        out, _ = self.rnn(f)
-        return self.fc(out)                     # (B, T, num_classes + 1) logits
+
+def _build_rnn(input_size: int, hidden: int, num_layers: int, rnn_type: str, dropout: float):
+    if rnn_type == "none":
+        return None
+    recurrent_layer = nn.GRU if rnn_type == "gru" else nn.LSTM
+    return recurrent_layer(
+        input_size, hidden, num_layers=num_layers, bidirectional=True,
+        batch_first=True, dropout=dropout if num_layers > 1 else 0.0,
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Models
+# ──────────────────────────────────────────────────────────────────────────────
+
 class CRNN(nn.Module):
-    def __init__(
-        self,
-        num_classes: int,
-        hidden: int = 128,
-        rnn_type: str = "gru",
-        num_layers: int = 2,
-        dropout: float = 0.2,
-        use_cnn: bool = True,
-        input_height: int = 32,
-    ):
+    """CNN front end + optional bidirectional RNN + CTC head."""
+
+    frontend = "cnn"
+    time_reduction = 4
+
+    def __init__(self, num_classes: int, hidden: int = 128, rnn_type: str = "gru",
+                 num_layers: int = 2, cnn_width: float = 1.0, cnn_arch: str = "standard",
+                 input_height: int = 32, dropout: float = 0.2):
         super().__init__()
-        if rnn_type not in {"lstm", "gru", "none"}:
+        rnn_type = (rnn_type or "none").lower()
+        if rnn_type not in RNN_TYPES:
             raise ValueError(f"Unsupported recurrent layer: {rnn_type}")
+        if cnn_arch not in CNN_ARCHS:
+            raise ValueError(f"Unsupported CNN architecture: {cnn_arch}")
+        if num_layers < 1 or hidden < 1:
+            raise ValueError("hidden and num_layers must be positive")
         self.rnn_type = rnn_type
-        self.use_cnn = use_cnn
         self.hidden = hidden
         self.num_layers = num_layers
+        self.cnn_width = cnn_width
+        self.cnn_arch = cnn_arch
         self.input_height = input_height
+        self.cnn = build_cnn(cnn_width, cnn_arch)
+        cnn_out = cnn_channels(cnn_width)[-1]
+        self.rnn = _build_rnn(cnn_out, hidden, num_layers, rnn_type, dropout)
+        feature_dim = hidden * 2 if self.rnn is not None else cnn_out
+        self.fc = nn.Linear(feature_dim, num_classes + 1)  # +1 for CTC blank at index 0
 
-        if use_cnn:
-            self.cnn = nn.Sequential(
-                nn.Conv2d(1, 64, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),      # H/2 x W/2
-                nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(True), nn.MaxPool2d(2, 2),    # H/4 x W/4
-                nn.Conv2d(128, 256, 3, padding=1), nn.BatchNorm2d(256), nn.ReLU(True),
-                nn.MaxPool2d((2, 1)),                                                   # H/8 x W/4
-                nn.Conv2d(256, 256, 3, padding=1), nn.BatchNorm2d(256), nn.ReLU(True),
-                nn.AdaptiveAvgPool2d((1, None)),                                        # 1 x W/4
-            )
-            feat_dim = 256
-        else:
-            self.cnn = None
-            feat_dim = input_height
+    def forward(self, x):                       # x: (B, 1, H, W)
+        f = self.cnn(x)
+        if f.dim() == 4:
+            f = f.squeeze(2)                    # (B, C, T), T = W/4
+        f = f.permute(0, 2, 1)                  # (B, T, C)
+        if self.rnn is not None:
+            f, _ = self.rnn(f)
+        return self.fc(f)                       # (B, T, num_classes + 1) logits
 
-        if rnn_type == "none":
-            self.rnn = None
-            self.fc = nn.Linear(feat_dim, num_classes + 1)
-        else:
-            recurrent_layer = nn.GRU if rnn_type == "gru" else nn.LSTM
-            rnn_dropout = dropout if num_layers > 1 else 0.0
-            self.rnn = recurrent_layer(
-                feat_dim,
-                hidden,
-                num_layers=num_layers,
-                bidirectional=True,
-                batch_first=True,
-                dropout=rnn_dropout,
-            )
-            self.fc = nn.Linear(hidden * 2, num_classes + 1)
+    def config(self) -> dict:
+        return {
+            "frontend": self.frontend, "hidden": self.hidden, "rnn_type": self.rnn_type,
+            "num_layers": self.num_layers, "cnn_width": self.cnn_width,
+            "cnn_arch": self.cnn_arch, "input_height": self.input_height,
+        }
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.use_cnn:
-            # (B, 1, H, W) -> (B, 256, 1, W/4) -> (B, W/4, 256)
-            f = self.cnn(x).squeeze(2).permute(0, 2, 1)
-        else:
-            # Raw pixel columns: (B, 1, H, W) -> (B, W, H)
-            f = x.squeeze(1).permute(0, 2, 1)
 
-        out = f if self.rnn is None else self.rnn(f)[0]
-        return self.fc(out)  # (B, T, num_classes + 1)
+class PixelCRNN(nn.Module):
+    """Raw-pixel BiGRU baseline: each image column is one frame, no CNN."""
+
+    frontend = "pixel"
+    cnn_arch = "none"
+    time_reduction = 1
+
+    def __init__(self, num_classes: int, hidden: int = 128, rnn_type: str = "gru",
+                 num_layers: int = 2, input_height: int = 64, dropout: float = 0.2, **_ignored):
+        super().__init__()
+        rnn_type = (rnn_type or "none").lower()
+        if rnn_type not in RNN_TYPES:
+            raise ValueError(f"Unsupported recurrent layer: {rnn_type}")
+        self.rnn_type = rnn_type
+        self.hidden = hidden
+        self.num_layers = num_layers
+        self.cnn_width = 0.0
+        self.input_height = input_height
+        self.cnn = None
+        self.rnn = _build_rnn(input_height, hidden, num_layers, rnn_type, dropout)
+        feature_dim = hidden * 2 if self.rnn is not None else input_height
+        self.fc = nn.Linear(feature_dim, num_classes + 1)
+
+    def forward(self, x):                       # x: (B, 1, H, W)
+        frames = x.squeeze(1).permute(0, 2, 1)  # (B, W, H)
+        if self.rnn is not None:
+            frames, _ = self.rnn(frames)
+        return self.fc(frames)
+
+    def config(self) -> dict:
+        return {
+            "frontend": "pixel", "hidden": self.hidden, "rnn_type": self.rnn_type,
+            "num_layers": self.num_layers, "cnn_width": 0.0, "cnn_arch": "none",
+            "input_height": self.input_height,
+        }
+
+
+def build_model(num_classes: int, config: dict) -> nn.Module:
+    """Construct the right model class from a config dict (``CRNN.config()`` format)."""
+    config = dict(config or {})
+    frontend = config.pop("frontend", "cnn")
+    cls = PixelCRNN if frontend == "pixel" else CRNN
+    return cls(num_classes, **{k: v for k, v in config.items() if k != "dropout"})
+
+
+def parameter_split(model: nn.Module) -> dict:
+    """Parameter counts for the CNN, RNN and FC parts (plus the total)."""
+    def count(module):
+        if module is None:
+            return 0
+        return sum(p.numel() for p in module.parameters() if p.requires_grad)
+
+    cnn = count(getattr(model, "cnn", None))
+    rnn = count(getattr(model, "rnn", None))
+    fc = count(model.fc)
+    return {"cnn": cnn, "rnn": rnn, "fc": fc, "total": cnn + rnn + fc}
+
+
+def load_crnn(checkpoint, map_location="cpu"):
+    """Load a checkpoint saved by ``research.train`` (or an older CRNN checkpoint).
+
+    Returns ``(model, classes, config)``. Missing config keys fall back to the
+    legacy defaults so older checkpoints keep working.
+    """
+    if isinstance(checkpoint, (str, Path)):
+        ckpt = torch.load(checkpoint, map_location=map_location, weights_only=False)
+    else:
+        ckpt = checkpoint
+    classes = list(ckpt["classes"] if "classes" in ckpt else ckpt["chars"])
+    config = {
+        "frontend": ckpt.get("frontend", "cnn"),
+        "hidden": ckpt.get("hidden", 128),
+        "rnn_type": ckpt.get("rnn_type", "lstm"),
+        "num_layers": ckpt.get("num_layers", 2),
+        "cnn_width": ckpt.get("cnn_width", 1.0),
+        "cnn_arch": ckpt.get("cnn_arch", "standard"),
+    }
+    if config["frontend"] == "pixel":
+        config.setdefault("input_height", ckpt.get("input_height", 64))
+    model = build_model(len(classes), config)
+    model.load_state_dict(ckpt["model_state"])
+    return model, classes, config
 
 
 def greedy_decode(logits: torch.Tensor, classes):
     """Collapse repeats and drop blanks."""
     results = []
     for seq in logits.argmax(2).cpu().numpy():
-        chars, prev = [], 0
-        for t in seq:
-            if t != prev and t != 0:
-                chars.append(classes[t - 1])
-            prev = t
+        chars, previous = [], 0
+        for token in seq:
+            token = int(token)
+            if token != previous and token != 0:
+                chars.append(classes[token - 1])
+            previous = token
         results.append("".join(chars))
     return results
-
-
-def split_targets(targets, lengths, classes):
-    refs, offset = [], 0
-    for l in lengths.tolist():
-        refs.append("".join(classes[j - 1] for j in targets[offset:offset + l].tolist()))
-        offset += l
-    return refs
-
-
-@torch.no_grad()
-def evaluate(model, loader, device, classes):
-    model.eval()
-    correct = total = 0
-    for x, targets, lengths in loader:
-        preds = greedy_decode(model(x.to(device)), classes)
-        refs = split_targets(targets, lengths, classes)
-        correct += sum(p == r for p, r in zip(preds, refs))
-        total += len(refs)
-    return correct / total
-
-
-def word_image_to_tensor(path: str, width: int, invert: bool = False) -> torch.Tensor:
-    """Rough preprocessing of a real word image into the CRNN input format (1, 1, 28, W)."""
-    binary = to_binary(load_gray(path), invert=invert)
-    ys, xs = np.nonzero(binary)
-    binary = binary[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    h, w = binary.shape
-    new_h = 20
-    new_w = max(1, min(width - 8, round(w * new_h / h)))
-    resized = cv2.resize(binary, (new_w, new_h), interpolation=cv2.INTER_AREA)
-    canvas = np.zeros((28, width), np.uint8)
-    canvas[4:24, 4:4 + new_w] = resized
-    return torch.from_numpy(canvas).float().div(255).unsqueeze(0).unsqueeze(0)
-
-
-def line_image_to_tensor(image: np.ndarray, dilate: int = 1,
-                         invert: bool = False) -> torch.Tensor:
-    """Normalize a grayscale line crop to (1, 1, 28, W), preserving its width."""
-    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
-    binary = to_binary(gray, invert=invert, dilate=dilate)
-    ys, xs = np.nonzero(binary)
-    if not len(xs):
-        return torch.zeros(1, 1, 28, 4)
-
-    crop = binary[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    height, width = crop.shape
-    new_width = max(1, round(width * 20 / height))
-    resized = cv2.resize(crop, (new_width, 20), interpolation=cv2.INTER_AREA)
-    canvas_width = max(28, ((new_width + 11) // 4) * 4)
-    canvas = np.zeros((28, canvas_width), dtype=np.uint8)
-    x0 = (canvas_width - new_width) // 2
-    canvas[4:24, x0:x0 + new_width] = resized
-    return torch.from_numpy(canvas).float().div(255).unsqueeze(0).unsqueeze(0)
-
-
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--dataset", default="balanced", choices=["balanced", "byclass", "bymerge", "letters", "digits"])
-    p.add_argument("--data-root", default="data")
-    p.add_argument("--epochs", type=int, default=10)
-    p.add_argument("--batch-size", type=int, default=64)
-    p.add_argument("--lr", type=float, default=1e-3)
-    p.add_argument("--rnn", choices=["lstm", "gru"], default="gru",
-                   help="Bidirectional recurrent layer. Existing checkpoints default to LSTM when loading.")
-    p.add_argument("--train-size", type=int, default=50000, help="synthetic words per epoch")
-    p.add_argument("--val-size", type=int, default=5000)
-    p.add_argument("--out-dir", default="runs/crnn")
-    p.add_argument("--predict", default=None, help="path to a word image to recognise")
-    p.add_argument("--checkpoint", default=None)
-    p.add_argument("--invert", action="store_true")
-    p.add_argument("--seed", type=int, default=42)
-    args = p.parse_args()
-
-    set_seed(args.seed)
-    device = get_device(allow_mps=False)  # CTC loss is not reliably supported on MPS
-
-    # ---------- inference ----------
-    if args.predict:
-        ckpt = torch.load(args.checkpoint or f"{args.out_dir}/best.pt", map_location=device, weights_only=False)
-        classes = ckpt["classes"]
-        model = CRNN(len(classes), rnn_type=ckpt.get("rnn_type", "lstm")).to(device)
-        model.load_state_dict(ckpt["model_state"])
-        model.eval()
-        x = word_image_to_tensor(args.predict, ckpt["width"], args.invert).to(device)
-        with torch.no_grad():
-            print("Prediction:", greedy_decode(model(x), classes)[0])
-        return
-
-    # ---------- training ----------
-    classes = CLASSES[args.dataset]
-    base_train = build_dataset(args.dataset, args.data_root, train=True, normalize=False)
-    base_test = build_dataset(args.dataset, args.data_root, train=False, normalize=False)
-    train_ds = SyntheticWords(base_train, args.train_size,
-                              deterministic=True, seed=args.seed)
-    val_ds = SyntheticWords(base_test, args.val_size, deterministic=True, seed=12345)
-    train_loader = DataLoader(train_ds, args.batch_size, shuffle=True, collate_fn=collate, num_workers=_DEFAULT_WORKERS)
-    val_loader = DataLoader(val_ds, args.batch_size, shuffle=False, collate_fn=collate, num_workers=_DEFAULT_WORKERS)
-
-    model = CRNN(len(classes), rnn_type=args.rnn).to(device)
-    ctc = nn.CTCLoss(blank=0, zero_infinity=True)
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr)
-    T = train_ds.width // 4
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    best = -1.0
-    for epoch in range(1, args.epochs + 1):
-        model.train()
-        running, batches = 0.0, 0
-        for x, targets, lengths in train_loader:
-            x = x.to(device)
-            log_probs = model(x).log_softmax(2).permute(1, 0, 2)  # (T, B, C)
-            input_lengths = torch.full((x.size(0),), T, dtype=torch.long)
-            loss = ctc(log_probs, targets.to(device), input_lengths, lengths)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), 5.0)
-            opt.step()
-            running += loss.item()
-            batches += 1
-        acc = evaluate(model, val_loader, device, classes)
-        print(f"Epoch {epoch:02d}/{args.epochs} | CTC loss {running / batches:.4f} | val word acc {acc:.4f}")
-        if acc > best:
-            best = acc
-            torch.save({"model_state": model.state_dict(), "classes": classes,
-                        "rnn_type": model.rnn_type,
-                        "width": train_ds.width, "dataset": args.dataset}, out_dir / "best.pt")
-
-    print(f"Best validation exact-match accuracy: {best:.4f}")
-
-
-if __name__ == "__main__":
-    main()
