@@ -1,40 +1,58 @@
-# Handwritten Character Recognition
+# Handwritten Character Recognition — line-level research pipeline
 
-Recognise handwritten digits and letters using image processing + deep learning.
+Compare compact CTC line recognisers under **matched parameter budgets** on
+handwritten text lines: CNN + linear, CNN + BiGRU, CNN + BiLSTM and a raw-pixel BiGRU
+baseline, plus a BiLSTM → BiGRU distillation sweep.
 
-- **Datasets:** MNIST (digits) and EMNIST (digits, letters, balanced, byclass, bymerge), downloaded automatically by torchvision
-- **App model:** One CRNN (CNN + bidirectional GRU + CTC) handles single characters, words/lines, and paragraph line crops
-- **Character baseline:** SE-ResNet CharCNN remains available for isolated-character CLI prediction and comparison
-- **Text baseline:** TrOCR `base-handwritten` remains available for CLI line recognition and comparison
-- **Comparison baseline:** HOG (Histogram of Oriented Gradients) features with a multiclass linear SVM trained on the same MNIST/EMNIST splits
-- **Web app:** Gradio UI (`app.py`) uses one CRNN checkpoint for every recognition mode
-- **Evaluation:** CER/WER evaluation and a manifest-driven TrOCR fine-tuning workflow for labeled line images
+Everything here is research code. The old Gradio app, CharCNN/HOG/TrOCR baselines and
+the earlier paper are archived in `legacy/` (see `legacy/README.md`).
 
-## Project structure
+## Datasets
 
-```
-handwritten-char-recognition/
-├── app.py              # Gradio web demo
-├── smoke_test.py       # CNN, CRNN, HOG, and preprocessing smoke checks
-├── hcr/
-│   ├── data.py         # MNIST/EMNIST loading, orientation fix, train/val/test split
-│   ├── model.py        # CharCNN (SE-ResNet)
-│   ├── train.py        # training loop (AdamW + OneCycleLR + augmentation)
-│   ├── evaluate.py     # accuracy, classification report, confusion matrix
-│   ├── train_hog_svm.py # HOG feature extraction and linear SVM benchmark
-│   ├── metrics.py      # NumPy classification report (no scikit-learn)
-│   ├── preprocess.py   # OpenCV thresholding + character segmentation
-│   ├── predict.py      # CharCNN single-character and TrOCR text CLI
-│   ├── htr.py          # TrOCR line crops, page deskew, and line detection
-│   ├── train_htr.py    # fine-tune TrOCR on labeled line images
-│   ├── evaluate_htr.py # real-image CER/WER evaluation
-│   ├── crnn.py         # CNN + selectable BiLSTM/BiGRU + CTC model
-│   ├── compare_crnn.py # seeded synthetic BiLSTM/BiGRU comparison and real-word examples
-│   └── utils.py
-├── samples/runs/       # example training histories and reports
-├── requirements.txt
-└── README.md
-```
+| Dataset | Source / license | Image height | Writer IDs | Splits |
+|---|---|---|---|---|
+| IAM line level | `Teklia/IAM-line` on Hugging Face; MIT on the HF mirror; 10,373 English lines | 128 px → resized to 64 | **None** in the HF copy (`image`, `text` only) | Published IAM train/validation/test split |
+| NorHand v1 line level | `Teklia/NorHand-v1-line` on Hugging Face; MIT on the HF mirror; Norwegian Bokmål | 128 px → 64 | **None** in the HF copy | Published train/validation/test split, used as **document-level** splits |
+
+- **Writer IDs:** the Hugging Face copies have no writer metadata, so per-writer
+  analysis is dropped. Statistical tests run over test **lines**. The pipeline still
+  groups by writer if a manifest carries `writer_id`. Writer independence of the
+  NorHand splits is not claimed; IAM splits are the published ones, used as-is.
+- **Cache:** the first run downloads the dataset and writes the splits, vocabulary and
+  normalization rules once to `data/manifests/iam_line.json` (or
+  `data/manifests/norhand_v1_line.json`). Later runs reuse that file.
+- **Text normalization** (same function for train and test, stored in the manifest and
+  checked on load): Unicode NFKC → curly quotes and dashes to ASCII, special spaces to
+  a space → keep only `CHARSET` = space, ASCII letters, digits and
+  `.,;:!?'"-()/&` → collapse whitespace and strip. Letter case is preserved.
+  Vocabulary: 76 characters, CTC blank at index 0 (77 outputs).
+- **Images:** grayscale, ink = 1 and paper = 0, height 64 px, aspect ratio kept, width
+  capped at 2048 and right-padded to a multiple of 4 (`T = W / 4`). Optional
+  augmentation (`--augment`): stroke change (dilate/erode), small affine transform
+  (rotation ±2°, shear ±0.12, scale 0.92–1.08, shift) and Gaussian noise.
+
+## Experiment grid
+
+The **headline ablations** run for every parameter budget: CNN + linear (`--rnn none`),
+CNN + BiGRU, CNN + BiLSTM and BiGRU on raw pixels (`--no-cnn`). Headline configs use
+**5 seeds** (0–4); the **wider sweep** uses the 4 nearest rival grid points per
+GRU/LSTM match with **1 seed** (0). That is 80 headline + 32 sweep = **112 planned runs
+per dataset**.
+
+Matched budgets (`research/matched_budgets.json`, vocab size 76, tolerance 3 %). The
+matcher searches hidden 16–512 (step 8), layers 1–3 and CNN width 0.25–1.5 for each
+budget and family, and raises `ParameterMatchError` if the closest match is more than
+3 % away:
+
+| Budget | CNN + BiGRU | CNN + BiLSTM | raw-pixel BiGRU |
+|---|---|---|---|
+| 0.5M | w0.5 h144 l1, 499,757 | w0.5 h120 l1, 499,325 | h248 l1, 505,501 |
+| 1M | w1.0 h16 l3, 999,213 | w0.75 h96 l2, 1,001,165 | h192 l2, 992,717 |
+| 2M | w0.25 h208 l3, 1,997,037 | w0.5 h400 l1, 1,998,445 | h280 l2, 2,039,037 |
+| 4M | w0.5 h288 l3, 4,000,397 | w1.25 h240 l2, 4,002,797 | h304 l3, 4,056,045 |
+
+Notes: the full-width CNN alone is 960,768 parameters, so `--cnn-width` is required to
+reach the smaller budgets. `CNN + linear` keeps the budget's CNN width with `--rnn none`.
 
 ## Setup
 
@@ -44,196 +62,122 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## Usage
+## Commands
 
 Run all commands from the repo root.
 
-**1. Train**
-
 ```bash
-python -m hcr.train --dataset mnist --epochs 10        # digits only (10 classes)
-python -m hcr.train --dataset balanced --epochs 15     # digits + letters (47 classes)
-python -m hcr.train --dataset letters --epochs 15      # letters A-Z (26 classes)
-python -m hcr.train --dataset byclass --epochs 15      # 62 classes (case-sensitive)
+# 1. Regenerate the matched budgets (optional; the JSON is committed)
+python -m research.parameter_matcher
+
+# 2. Run the headline ablations (5 seeds) + the wider sweep (1 seed)
+python -m research.run_experiments --dataset iam --epochs 30 --augment
+python -m research.run_experiments --dataset norhand --epochs 30 --augment
+python -m research.run_experiments --dataset iam --dry-run    # only print commands
+
+# 3. One training run (matched budget, or explicit flags)
+python -m research.train --dataset iam --budget 1m --rnn gru --seed 0 --augment \
+  --epochs 30 --scheduler cosine --weight-decay 1e-4
+python -m research.train --dataset iam --budget 0.5m --no-cnn --seed 0
+
+# 4. Evaluate a finished run on the test split / measure latency
+python -m research.evaluate --run runs/research/iam-1m-gru-s0
+python -m research.latency --run runs/research/iam-1m-gru-s0 --also-cuda
+
+# 5. Aggregate results and run statistics
+python -m research.aggregate_results summary --runs-root runs/research
+python -m research.aggregate_results tests   --runs-root runs/research
+python -m research.aggregate_results compare --a runs/a --b runs/b
+
+# 6. Figures and tables
+python -m research.make_figures --runs-root runs/research --out figures
+
+# 7. Distillation: frozen BiLSTM teacher -> BiGRU student with the same CNN
+python -m research.distill --teacher runs/research/iam-1m-lstm-s0 --epochs 20 \
+  --alphas 0 0.3 0.5 0.7 --taus 1 2 4
+
+# Tests and lint
+pytest
+ruff check research hcr/crnn.py hcr/datasets tests
 ```
 
-Outputs go to `runs/<dataset>/`: `best.pt`, `history.json`, `training_curves.png`,
-`classification_report.txt`, `confusion_matrix.png`.
+### What each script does
 
-**2. Evaluate a checkpoint**
+- `research/parameter_matcher.py` — grid search over CNN width, hidden size and layers
+  for GRU, LSTM and raw pixels; stores the CNN/RNN/FC parameter split and the nearest
+  rivals (used by the sweep).
+- `hcr/crnn.py` — one configurable `CRNN` (CNN width multiplier, `rnn none|gru|lstm`,
+  hidden, layers, depthwise CNN fallback) and `PixelCRNN` (raw pixels). Existing
+  checkpoints load with `load_crnn`.
+- `hcr/datasets/` — IAM and NorHand line loaders returning the same fields, cached
+  manifests, normalization, augmentation and batch padding.
+- `research/train.py` — cosine/OneCycle scheduler, weight decay flag, augmentation flag,
+  seeds for Python/NumPy/PyTorch/CUDA plus deterministic cuDNN flags. Counts samples
+  whose frames are shorter than the CTC requirement (`masked_train_samples`). Writes
+  `history.json` every epoch and `done.json` at the end.
+- `research/run_experiments.py` — runs the grid; skips a run only if `done.json`
+  exists; appends every finished run once to `results.csv`.
+- `research/evaluate.py` — refuses runs without `done.json`; writes per-line CER and
+  exact match plus parameter count and vocabulary.
+- `research/latency.py` — CPU batch-1 timing: 20 warm-up lines, 200 timed lines, median
+  and 95th percentile; optional CUDA row.
+- `research/aggregate_results.py` — mean ± std per config; paired bootstrap over test
+  lines (95 % CI, p-value), Wilcoxon signed-rank over writers if present else lines,
+  Holm correction across budgets; `compare` builds a comparison table for two result
+  folders.
+- `research/make_figures.py` — CER vs parameters and CER vs latency with Pareto
+  frontiers, Pareto table, training curves, character-confusion table and qualitative
+  success/failure examples.
+- `research/distill.py` — `(1−α)·CTC + α·τ²·KL(teacher ‖ student)` on per-frame logits
+  with a shared CNN; sweeps α and τ on validation CER and reports gap closure against
+  the scratch student (α = 0) and the teacher.
 
-```bash
-python -m hcr.evaluate --checkpoint runs/balanced/best.pt
+**Reproducibility:** CPU runs are deterministic for a fixed seed. PyTorch's CUDA CTC
+loss is not deterministic, so GPU runs are reproducible only "within seed noise", not
+to three decimals.
+
+## Where the results go
+
+```
+research/matched_budgets.json        generated budgets (committed)
+runs/research/
+├── results.csv                      append-only; one row per finished run
+└── <run-name>/                      e.g. iam-1m-gru-s0
+    ├── best.pt                      best validation-CER checkpoint (model + config)
+    ├── history.json                 written after every epoch
+    ├── done.json                    written at the end: seed, config, parameter split,
+    │                                best val CER, training time, peak GPU memory, masked count
+    ├── test_predictions.jsonl       after evaluate: per-line reference/hypothesis/CER/exact
+    ├── test_summary.json            after evaluate: CER, exact match, params, vocabulary
+    └── latency.json                 after latency: CPU (and optional GPU) timings
+results/
+├── summary.csv                      after aggregate_results summary
+└── statistics.csv / statistics.json after aggregate_results tests
+figures/                             after make_figures
+├── cer_vs_params.png, cer_vs_latency.png
+├── pareto_table.csv / pareto_table.md
+├── training_curves.png
+├── character_confusions.csv / .md / character_confusion.png
+└── qualitative_examples.md
+runs/research/distill/               after distill: per (alpha, tau) run folders,
+                                     distill_results.csv, distill_summary.json
+data/manifests/                      cached split/vocabulary JSON (ignored by Git)
 ```
 
-**Train the unified app CRNN**
+Runs without `done.json` (crashed or half-finished) are ignored by evaluation,
+aggregation and figures.
 
-```bash
-python -m hcr.crnn --dataset balanced --rnn gru --epochs 10 --train-size 5000 --val-size 1000 --out-dir runs/crnn
-```
+**Status:** all code paths are tested on tiny offline fixtures
+(`tests/test_research_pipeline.py`, 18 tests). The IAM/NorHand training sweeps and the
+distillation sweep have not been run yet; the commands above produce the result files
+when executed with the datasets and GPU time.
 
-The app loads `runs/crnn/best.pt` by default; set `HCR_CRNN_CHECKPOINT` to use another
-CRNN checkpoint. The current checkpoint uses a bidirectional GRU and was trained for
-10 epochs on 5,000 synthetic words per epoch. It reached 39.9% exact-match on 1,000
-validation words. On a fixed 512-word synthetic test set it scored 17.78% CER, 58.59%
-WER, and 41.41% exact match. These results are synthetic: the sequences are stitched
-from EMNIST characters, not natural word-level handwriting.
+## Legacy
 
-**Compare HOG + linear SVM against CharCNN**
-
-```bash
-python -m hcr.train_hog_svm --dataset byclass --out-dir runs/benchmarks/hog_svm_byclass
-```
-
-HOG summarizes local stroke directions into a fixed-length vector for each character;
-the SVM then separates the 62 character classes using a linear decision boundary. This
-baseline uses 324-dimensional HOG descriptors (9 orientations, 7x7 pixel cells, 2x2-cell
-blocks) and an incremental multiclass linear SVM with hinge loss. It trains on the same
-torchvision EMNIST ByClass training split as CharCNN, evaluates on the official test
-split, and saves a joblib model, classification report, confusion matrix, and JSON metrics
-in the specified output directory. With the current five-epoch settings, measured test
-accuracy is 78.83% for HOG + SVM versus 87.33% for the existing CharCNN checkpoint, both
-on the same 116,323 test images. This is a standalone benchmark; the Gradio app uses the
-unified CRNN instead. These are isolated-character EMNIST results, not
-real-photo accuracy.
-
-**3. Recognize an isolated character** with the CharCNN CLI baseline (dark ink on light paper; add `--invert` otherwise)
-
-```bash
-python -m hcr.predict --checkpoint samples/runs/byclass/best.pt --image samples/letter.png --mode single --charset uppercase
-```
-
-Supported single-character alphabets are `any`, `digits`, `uppercase`, and `alphanumeric`.
-The current classifiers have no punctuation classes, so use TrOCR for punctuation-bearing
-text such as email addresses.
-
-**4. Recognize words, lines, or paragraphs** with the separate pretrained TrOCR CLI baseline. The first use
-downloads the model and processor from Hugging Face; model weights are about 1.33 GB.
-
-```bash
-python -m hcr.predict --image samples/word.png --mode word --save-vis out_word.png
-python -m hcr.predict --image samples/sentence.png --mode paragraph --save-vis out_page.png
-```
-
-Text modes detect line crops and pass intact grayscale lines to TrOCR; they do not split
-natural handwriting into character contours. Beam alternatives are ranked sequences,
-not confidence estimates. `--checkpoint` is needed only for `--mode single`.
-
-**Compare synthetic BiLSTM-CTC and BiGRU-CTC**
-
-```bash
-python -m hcr.compare_crnn --dataset balanced --train-size 1024 --validation-size 256 --test-size 512 --epochs 3 --seed 42
-```
-
-The runner creates deterministic synthetic words once and trains both recurrent types
-with the same seed, data order, and epoch count. It reports synthetic-test CER, WER, and
-exact match, then compares predictions on `samples/word.png` (`Dee`) and
-`samples/mixed.png` (`B8Cd7`) against contour+CNN and TrOCR. Results from the 3-epoch
-CPU run:
-
-Each synthetic sample is one space-free random character string, so synthetic WER is
-effectively a whole-string exact-match error rate; it is not natural-language sentence WER.
-
-| Model | Synthetic test CER | Synthetic test WER | Exact match |
-|---|---:|---:|---:|
-| BiLSTM-CTC | 100.00% | 100.00% | 0.00% |
-| BiGRU-CTC | 97.31% | 100.00% | 0.00% |
-
-Real-image outputs (two examples only; qualitative, not a representative accuracy set):
-
-| Image (reference) | BiLSTM-CTC | BiGRU-CTC | Contour + CNN | TrOCR |
-|---|---|---|---|---|
-| `word.png` (`Dee`) | (empty) | (empty) | `Dee` | `De e` |
-| `mixed.png` (`B8Cd7`) | (empty) | (empty) | `B8Cd7` | `B8cd7` |
-
-At this small training budget neither CRNN learned useful word decoding; treat this as
-an architecture smoke comparison, not a competitive accuracy claim. Outputs, separate
-CRNN checkpoints, and row-level real predictions go to `runs/benchmarks/crnn_comparison/`.
-
-**5. Web app**
-
-```bash
-python app.py              # http://127.0.0.1:7860
-python app.py --share      # also create a temporary public link
-```
-
-All app modes use the same CRNN checkpoint: single-character input is treated as a
-one-character sequence, and text input is detected as lines before CTC decoding. The
-CharCNN and TrOCR paths remain available only through their separate CLI/benchmark tools.
-
-**6. Evaluate real handwriting**
-
-```bash
-python -m hcr.evaluate_htr --manifest samples/evaluation/manifest.csv
-```
-
-Create a labeled CSV using `samples/evaluation/manifest.template.csv` as its header:
-`image,reference_text,source,stratum,split,error_stage`. Image paths are relative to the
-CSV. Include at least 50 real examples from each stratum: `clean_scan`, `phone_photo`,
-`low_light`, `cursive`, `paragraph`, and `hard_case` (300 examples total). Evaluation rows
-must use `split=eval`. Attribute observed errors to `capture`, `line_detection`,
-`recognition`, `ordering`, or `post_correction`. Reports include CER, WER, exact match,
-and per-stratum/per-stage results. Do not use training examples for evaluation.
-
-To temperature-calibrate isolated-character scores, prepare a separate CSV with
-`image,label,split`, at least 30 held-out crops with `split=temperature` and another 30
-with `split=threshold`. The sets are kept separate: one fits the temperature and the
-other selects the review threshold. Do not reuse training or text-evaluation images.
-Then run:
-
-```bash
-python -m hcr.calibrate_char --checkpoint samples/runs/byclass/best.pt --manifest data/calibration/characters.csv
-```
-
-This writes a checkpoint sidecar that CharCNN CLI prediction loads automatically; the
-CRNN-only web app does not use this calibration. Its threshold targets 90% accuracy among
-accepted calibration examples; this is not a guarantee of future accuracy. Without a
-sidecar, top-three values are reported as uncalibrated raw scores. Use the header in
-`samples/evaluation/char_calibration.template.csv`.
-
-**7. Fine-tune on IAM or consented app samples**
-
-Prepare line images and a CSV containing `image,reference_text,split`, with rows assigned
-to `train` or `val`; paths are relative to the CSV. IAM access and data preparation are
-not bundled. Then run:
-
-```bash
-python -m hcr.train_htr --manifest data/iam/lines.csv --epochs 3 --batch-size 1
-```
-
-Training applies mild rotation, perspective, brightness/contrast, and blur augmentation,
-selects the best checkpoint by validation CER, and records validation CER/WER. This is
-the optional TrOCR CLI fine-tuning path; it does not change the CRNN-only app. To select a
-fine-tuned TrOCR model in the CLI, set `HCR_TROCR_MODEL` before running prediction. To
-select a different CRNN checkpoint in the app, set `HCR_CRNN_CHECKPOINT`. In PowerShell:
-
-```powershell
-$env:HCR_TROCR_MODEL = "runs/htr/fine-tuned"
-$env:HCR_CRNN_CHECKPOINT = "runs/crnn/best.pt"
-python -m hcr.predict --image samples/word.png --mode word
-python app.py --port 7863
-```
-
-## Typical results
-
-Approximate ranges you can expect after 10 to 15 epochs (exact numbers vary by seed and hardware):
-
-| Dataset | Classes | Test accuracy |
-|---|---|---|
-| MNIST | 10 | ~99.5% |
-| EMNIST digits | 10 | ~99.7% |
-| EMNIST letters | 26 | ~94 to 95% |
-| EMNIST balanced | 47 | ~89 to 91% |
-| EMNIST byclass | 62 | ~86 to 88% |
-
-Letters like `O`/`0`, `I`/`l`/`1`, and `S`/`5` are inherently ambiguous in EMNIST, so the
-confusion matrix will show errors there. That is expected.
-
-## Ideas to extend
-
-- Try a Vision Transformer and compare against the SE-ResNet CharCNN
-- Add an optional domain lexicon after line-level decoding for constrained fields
-- Expand the consented real-image evaluation set and fine-tune TrOCR on its error cases
+`legacy/` holds the archived Gradio app, smoke checks, the earlier paper and the
+CharCNN/HOG/TrOCR baselines. See `legacy/README.md`. The old checkpoint
+`runs/crnn/best.pt` and the old benchmark files are untracked (they stay on disk under
+`runs/`, which is ignored by Git).
 
 ## License
 
