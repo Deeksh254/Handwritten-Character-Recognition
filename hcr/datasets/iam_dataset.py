@@ -1,88 +1,90 @@
-"""IAM line-level dataset loader (Teklia/IAM-line Hugging Face copy).
-
-The Hugging Face copy has only ``image`` and ``text`` columns (no line IDs and
-no writer IDs). Per-writer analysis is therefore dropped for IAM; the splits
-are the published IAM train/validation/test split shipped with that copy.
-The manifest (splits + vocabulary + normalization rules) is written once to
-``data/manifests/iam_line.json`` and reused by every run.
-"""
-from __future__ import annotations
-
+﻿"""IAM-Line dataset loader (Teklia/IAM-line) with variable-width padding for CTC."""
+import json
 from pathlib import Path
 
-from .common import (
-    HuggingFaceLineSource,
-    LineDataset,
-    build_hf_line_manifest,
-    load_manifest,
-    manifest_vocab,
-    save_manifest,
-)
-
-IAM_SOURCE = "Teklia/IAM-line"
-IAM_SPLITS = ("train", "validation", "test")
-DEFAULT_IAM_MANIFEST = Path("data/manifests/iam_line.json")
-IAM_NOTES = (
-    "Teklia/IAM-line (MIT-licensed Hugging Face mirror of the IAM line task; "
-    "images resized to 128 px height). The copy has only image and text columns, "
-    "so no writer or line IDs are available: per-writer analysis is dropped and "
-    "splits follow the published IAM train/validation/test sets."
-)
-IAM_SPLIT_STRATEGY = "published IAM writer-independent train/validation/test split (Teklia copy)"
+import numpy as np
+import torch
+from datasets import load_dataset
+from PIL import Image
+from torch.utils.data import Dataset
 
 
-def build_iam_manifest(*, cache_dir: str | None = None, token: str | None = None,
-                       dataset_name: str = IAM_SOURCE,
-                       save_to: str | Path | None = DEFAULT_IAM_MANIFEST) -> dict:
-    """Download the HF dataset once, normalise the text and build the manifest."""
-    manifest = build_hf_line_manifest(
-        dataset_name, IAM_SPLITS, dataset_label="iam", cache_dir=cache_dir, token=token,
-        writer_ids=False, notes=IAM_NOTES, split_strategy=IAM_SPLIT_STRATEGY,
-    )
-    if save_to is not None:
-        save_manifest(save_to, manifest)
-    return manifest
+def build_vocab(texts: list[str]) -> list[str]:
+    """Return sorted unique characters from training transcripts only."""
+    return sorted(set("".join(texts)))
 
 
-def load_iam_manifest(*, manifest_path: str | Path = DEFAULT_IAM_MANIFEST,
-                      cache_dir: str | None = None, token: str | None = None,
-                      dataset_name: str = IAM_SOURCE, rebuild: bool = False) -> dict:
-    """Return the cached manifest, building and saving it on first use."""
-    path = Path(manifest_path)
-    if path.exists() and not rebuild:
-        manifest = load_manifest(path)
-        if manifest.get("source") != dataset_name:
-            raise ValueError(
-                f"{path} was built from {manifest.get('source')!r}, not {dataset_name!r}; "
-                "pass rebuild=True or use another manifest path"
-            )
-        return manifest
-    return build_iam_manifest(cache_dir=cache_dir, token=token, dataset_name=dataset_name, save_to=path)
+def save_vocab(chars: list[str], path: str | Path) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(chars, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-class IAMLineDataset(LineDataset):
-    """Line dataset over the IAM manifest split (same fields as every line loader)."""
-
-    @classmethod
-    def from_manifest(cls, split: str, manifest: dict, source=None, *,
-                      cache_dir: str | None = None, token: str | None = None,
-                      height: int = 64, augment: bool = False, seed: int = 0,
-                      max_width: int = 2048) -> "IAMLineDataset":
-        if split not in manifest["splits"]:
-            raise KeyError(f"Split {split!r} not in manifest; available: {list(manifest['splits'])}")
-        if source is None:
-            source = HuggingFaceLineSource(manifest["source"], split, cache_dir=cache_dir, token=token)
-        return cls(manifest["splits"][split], source, manifest_vocab(manifest),
-                   height=height, augment=augment, seed=seed, max_width=max_width)
+def load_vocab(path: str | Path) -> list[str]:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def load_iam_dataset(split: str, *, manifest_path: str | Path = DEFAULT_IAM_MANIFEST,
-                     cache_dir: str | None = None, token: str | None = None,
-                     height: int = 64, augment: bool = False, seed: int = 0,
-                     max_width: int = 2048, source=None, rebuild: bool = False) -> IAMLineDataset:
-    """Build (once) and reuse the IAM manifest, then return a dataset for ``split``."""
-    manifest = load_iam_manifest(manifest_path=manifest_path, cache_dir=cache_dir, token=token,
-                                 rebuild=rebuild)
-    return IAMLineDataset.from_manifest(split, manifest, source=source, cache_dir=cache_dir,
-                                        token=token, height=height, augment=augment,
-                                        seed=seed, max_width=max_width)
+class IAMLineDataset(Dataset):
+    """Wraps a Hugging Face Teklia/IAM-line split for CRNN + CTC training."""
+
+    def __init__(
+        self,
+        split: str = "train",
+        chars: list[str] | None = None,
+        img_height: int = 32,
+        cache_dir: str | None = "data/iam",
+    ):
+        self.ds = load_dataset("Teklia/IAM-line", split=split, cache_dir=cache_dir)
+        self.img_height = img_height
+
+        if chars is None:
+            if split != "train":
+                raise ValueError("Pass training vocab `chars` for validation/test splits.")
+            self.chars = build_vocab([row["text"] for row in self.ds])
+        else:
+            self.chars = chars
+
+        self.char_to_idx = {c: i + 1 for i, c in enumerate(self.chars)}  # 0 = CTC blank
+
+    def __len__(self) -> int:
+        return len(self.ds)
+
+    def __getitem__(self, idx: int):
+        row = self.ds[idx]
+        img: Image.Image = row["image"].convert("L")
+        text: str = row["text"]
+
+        # Resize to fixed height, preserve aspect ratio
+        w, h = img.size
+        new_w = max(4, round(w * self.img_height / h))
+        img = img.resize((new_w, self.img_height), Image.BILINEAR)
+
+        # Normalize to [0, 1] and invert so ink is high (matches EMNIST/existing CRNN)
+        arr = 1.0 - (np.asarray(img, dtype=np.float32) / 255.0)
+        tensor = torch.from_numpy(arr).unsqueeze(0)  # (1, H, W)
+
+        target = torch.tensor(
+            [self.char_to_idx[c] for c in text if c in self.char_to_idx],
+            dtype=torch.long,
+        )
+        return tensor, target, text
+
+
+def iam_collate(batch, downsample_factor: int = 4):
+    """Pad variable-width line images to max width in the batch."""
+    imgs, targets, texts = zip(*batch)
+    max_w = max(im.shape[2] for im in imgs)
+    # Round up to a multiple of downsample_factor so CNN pooling aligns cleanly
+    max_w = ((max_w + downsample_factor - 1) // downsample_factor) * downsample_factor
+
+    h = imgs[0].shape[1]
+    padded = torch.zeros(len(imgs), 1, h, max_w, dtype=torch.float32)
+    input_lengths = []
+    for i, im in enumerate(imgs):
+        w = im.shape[2]
+        padded[i, :, :, :w] = im
+        input_lengths.append(w // downsample_factor)
+
+    flat_targets = torch.cat(targets)
+    target_lengths = torch.tensor([len(t) for t in targets], dtype=torch.long)
+    input_lengths = torch.tensor(input_lengths, dtype=torch.long)
+    return padded, flat_targets, input_lengths, target_lengths, list(texts)

@@ -1,14 +1,11 @@
 __pycache__/
 *.pyc
 .venv/
-.venv313/
 venv/
 .ipynb_checkpoints/
 .DS_Store
 /data/
 /runs/
-/figures/
-/results/
 *.pt
 *.pth
 
@@ -17,6 +14,3 @@ debug/
 binary.png
 
 *.bak
-
-.pytest_cache/
-.ruff_cache/

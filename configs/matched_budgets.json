@@ -1,0 +1,42 @@
+{
+  "0.5M": {
+    "gru": {
+      "hidden": 8,
+      "params": 976144
+    },
+    "lstm": {
+      "hidden": 8,
+      "params": 980816
+    }
+  },
+  "1M": {
+    "gru": {
+      "hidden": 18,
+      "params": 999584
+    },
+    "lstm": {
+      "hidden": 14,
+      "params": 998480
+    }
+  },
+  "2M": {
+    "gru": {
+      "hidden": 175,
+      "params": 1996848
+    },
+    "lstm": {
+      "hidden": 149,
+      "params": 2005040
+    }
+  },
+  "4M": {
+    "gru": {
+      "hidden": 322,
+      "params": 4003104
+    },
+    "lstm": {
+      "hidden": 275,
+      "params": 3996848
+    }
+  }
+}
