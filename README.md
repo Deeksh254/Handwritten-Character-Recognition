@@ -1,240 +1,177 @@
-# Handwritten Character Recognition
+BiGRU vs BiLSTM in a CRNN for Offline Handwriting Recognition
 
-Recognise handwritten digits and letters using image processing + deep learning.
+A controlled, reproducible study of recurrent layers in a CNN + bidirectional RNN + CTC handwriting recognizer, trained and tested on line images from the IAM database.
 
-- **Datasets:** MNIST (digits) and EMNIST (digits, letters, balanced, byclass, bymerge), downloaded automatically by torchvision
-- **App model:** One CRNN (CNN + bidirectional GRU + CTC) handles single characters, words/lines, and paragraph line crops
-- **Character baseline:** SE-ResNet CharCNN remains available for isolated-character CLI prediction and comparison
-- **Text baseline:** TrOCR `base-handwritten` remains available for CLI line recognition and comparison
-- **Comparison baseline:** HOG (Histogram of Oriented Gradients) features with a multiclass linear SVM trained on the same MNIST/EMNIST splits
-- **Web app:** Gradio UI (`app.py`) uses one CRNN checkpoint for every recognition mode
-- **Evaluation:** CER/WER evaluation and a manifest-driven TrOCR fine-tuning workflow for labeled line images
+Status: work in progress. The training, evaluation and aggregation pipeline runs end to end. The final experiment grid, latency measurements, statistical tests and figures are not finished yet. See Roadmap for what is done and what is not.
 
-## Project structure
+Research question
 
-```
-handwritten-char-recognition/
-├── app.py              # Gradio web demo
-├── smoke_test.py       # CNN, CRNN, HOG, and preprocessing smoke checks
+Does a bidirectional GRU match a bidirectional LSTM at the same parameter budget, and does any advantage depend on model capacity?
+
+The study compares four architectures under identical data, preprocessing, optimizer and training schedule:
+
+Variant	Command flags	What it tests
+CNN + linear + CTC	--rnn none	How far convolutional features alone go
+BiGRU on raw pixel columns	--rnn gru --no-cnn	How far sequence modelling alone goes
+CNN + BiGRU + CTC	--rnn gru	The hybrid with GRU
+CNN + BiLSTM + CTC	--rnn lstm	The hybrid with LSTM
+
+The main experiment is an iso-parameter sweep: GRU and LSTM models are matched to the same total parameter counts (targets of about 0.5M, 1M, 2M and 4M), then compared on character error rate (CER), word error rate (WER), parameter count and inference latency.
+
+Dataset
+
+Teklia/IAM-line on the Hugging Face Hub, downloaded automatically with the datasets library.
+
+Split	Lines
+Train	6,482
+Validation	976
+Test	2,915
+Each row has an image (line image) and text (transcription). Images are stored at a fixed height of 128 px and are resized to --img-height (default 32) with the aspect ratio kept.
+The vocabulary is built from training transcripts only (79 characters; CTC blank is index 0).
+The dataset has no writer IDs, so per-writer analysis needs extra metadata from the original IAM database. Check the dataset card and the IAM terms of use before relying on the splits as writer-independent or redistributing anything.
+Model
+line image (1 x H x W)
+   -> CNN: 4 conv blocks (64, 128, 256, 256 channels), batch norm in the last two,
+           pooling down to one feature vector per 4 image columns
+   -> bidirectional GRU or LSTM (2 layers, dropout 0.2 by default)
+   -> linear layer to (vocabulary + CTC blank)
+   -> CTC loss; greedy decoding at test time
+The CNN has 960,768 parameters at the default width.
+--rnn none removes the recurrent layers. --no-cnn feeds raw pixel columns to the RNN.
+The checkpoint with the lowest validation CER is saved as best.pt, and the test set is evaluated only on that checkpoint.
+Parameter budgets
+
+research/parameter_matcher.py searches hidden sizes so that GRU and LSTM models land on the same total parameter count and writes the result to configs/matched_budgets.json.
+
+Known limitation: with the default CNN (about 0.96M parameters), the "0.5M" and "1M" budgets leave only about 14k to 36k parameters for the recurrent layers, so those two budgets are not meaningful iso-parameter comparisons of the RNN. A configurable CNN width is on the roadmap.
+
+Repository layout
+.
+├── research/                 # the experiments
+│   ├── train.py              # one training run
+│   ├── run_experiments.py    # grid over budgets, models and seeds
+│   ├── evaluate.py           # test-set evaluation of a checkpoint
+│   ├── aggregate_results.py  # mean/std over seeds and a paired t-test
+│   └── parameter_matcher.py  # finds matched hidden sizes
 ├── hcr/
-│   ├── data.py         # MNIST/EMNIST loading, orientation fix, train/val/test split
-│   ├── model.py        # CharCNN (SE-ResNet)
-│   ├── train.py        # training loop (AdamW + OneCycleLR + augmentation)
-│   ├── evaluate.py     # accuracy, classification report, confusion matrix
-│   ├── train_hog_svm.py # HOG feature extraction and linear SVM benchmark
-│   ├── metrics.py      # NumPy classification report (no scikit-learn)
-│   ├── preprocess.py   # OpenCV thresholding + character segmentation
-│   ├── predict.py      # CharCNN single-character and TrOCR text CLI
-│   ├── htr.py          # TrOCR line crops, page deskew, and line detection
-│   ├── train_htr.py    # fine-tune TrOCR on labeled line images
-│   ├── evaluate_htr.py # real-image CER/WER evaluation
-│   ├── crnn.py         # CNN + selectable BiLSTM/BiGRU + CTC model
-│   ├── compare_crnn.py # seeded synthetic BiLSTM/BiGRU comparison and real-word examples
-│   └── utils.py
-├── samples/runs/       # example training histories and reports
+│   ├── crnn.py               # CNN + BiGRU/BiLSTM + CTC model and greedy decoder
+│   ├── datasets/iam_dataset.py   # IAM-line loader and padding collate function
+│   ├── metrics.py            # CER and WER (jiwer)
+│   └── utils.py              # seeding and device selection
+├── configs/matched_budgets.json  # hidden size per budget and model
+├── legacy/                   # earlier work, kept for reference (not part of the study)
 ├── requirements.txt
+├── LICENSE
 └── README.md
-```
+Setup
 
-## Setup
+Requires Python 3.10 or newer and a CUDA GPU for reasonable training time (an NVIDIA T4 takes about 17 seconds per epoch for the 1M-parameter model).
 
-```bash
+bash
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
+Kaggle or Colab
 
-## Usage
+Enable a GPU and internet access, then:
 
-Run all commands from the repo root.
+python
+import os, subprocess, sys
+subprocess.run(["git", "clone",
+    "https://github.com/Deeksh254/Handwritten-Character-Recognition.git"], check=True)
+os.chdir("Handwritten-Character-Recognition")
+subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                "jiwer", "datasets", "opencv-python", "scipy"], check=True)
 
-**1. Train**
+Run the repository commands from the repository root. Kaggle and Colab sessions are wiped when they end, so copy runs/ to persistent storage. For long jobs on Kaggle, use Save Version with Save & Run All so the run continues after you close the tab.
 
-```bash
-python -m hcr.train --dataset mnist --epochs 10        # digits only (10 classes)
-python -m hcr.train --dataset balanced --epochs 15     # digits + letters (47 classes)
-python -m hcr.train --dataset letters --epochs 15      # letters A-Z (26 classes)
-python -m hcr.train --dataset byclass --epochs 15      # 62 classes (case-sensitive)
-```
+Usage
 
-Outputs go to `runs/<dataset>/`: `best.pt`, `history.json`, `training_curves.png`,
-`classification_report.txt`, `confusion_matrix.png`.
+All commands run from the repository root.
 
-**2. Evaluate a checkpoint**
+Quick smoke test (a few minutes on a GPU):
 
-```bash
-python -m hcr.evaluate --checkpoint runs/balanced/best.pt
-```
+bash
+python -m research.train --rnn gru --hidden 18 --epochs 1 --batch-size 32 \
+    --max-train 128 --max-val 64 --out-dir runs/smoke
 
-**Train the unified app CRNN**
+One training run:
 
-```bash
-python -m hcr.crnn --dataset balanced --rnn gru --epochs 10 --train-size 5000 --val-size 1000 --out-dir runs/crnn
-```
+bash
+python -m research.train --rnn lstm --hidden 149 --seed 42 --epochs 30 \
+    --batch-size 32 --lr 0.001 --out-dir runs/iam_grid/2M_lstm_s42
 
-The app loads `runs/crnn/best.pt` by default; set `HCR_CRNN_CHECKPOINT` to use another
-CRNN checkpoint. The current checkpoint uses a bidirectional GRU and was trained for
-10 epochs on 5,000 synthetic words per epoch. It reached 39.9% exact-match on 1,000
-validation words. On a fixed 512-word synthetic test set it scored 17.78% CER, 58.59%
-WER, and 41.41% exact match. These results are synthetic: the sequences are stitched
-from EMNIST characters, not natural word-level handwriting.
+Main options: --rnn {gru,lstm,none}, --hidden, --num-layers, --dropout, --no-cnn, --epochs, --batch-size, --lr, --seed, --img-height, --out-dir.
 
-**Compare HOG + linear SVM against CharCNN**
+Matched budgets:
 
-```bash
-python -m hcr.train_hog_svm --dataset byclass --out-dir runs/benchmarks/hog_svm_byclass
-```
+bash
+python -m research.parameter_matcher        # writes configs/matched_budgets.json
 
-HOG summarizes local stroke directions into a fixed-length vector for each character;
-the SVM then separates the 62 character classes using a linear decision boundary. This
-baseline uses 324-dimensional HOG descriptors (9 orientations, 7x7 pixel cells, 2x2-cell
-blocks) and an incremental multiclass linear SVM with hinge loss. It trains on the same
-torchvision EMNIST ByClass training split as CharCNN, evaluates on the official test
-split, and saves a joblib model, classification report, confusion matrix, and JSON metrics
-in the specified output directory. With the current five-epoch settings, measured test
-accuracy is 78.83% for HOG + SVM versus 87.33% for the existing CharCNN checkpoint, both
-on the same 116,323 test images. This is a standalone benchmark; the Gradio app uses the
-unified CRNN instead. These are isolated-character EMNIST results, not
-real-photo accuracy.
+Experiment grid (GRU and LSTM, five seeds, skips finished runs):
 
-**3. Recognize an isolated character** with the CharCNN CLI baseline (dark ink on light paper; add `--invert` otherwise)
+bash
+python -m research.run_experiments --budgets 1M 2M 4M --models gru lstm \
+    --epochs 30 --batch-size 32
+python -m research.run_experiments --dry-run       # print commands only
 
-```bash
-python -m hcr.predict --checkpoint samples/runs/byclass/best.pt --image samples/letter.png --mode single --charset uppercase
-```
+Evaluate a checkpoint on the test set:
 
-Supported single-character alphabets are `any`, `digits`, `uppercase`, and `alphanumeric`.
-The current classifiers have no punctuation classes, so use TrOCR for punctuation-bearing
-text such as email addresses.
+bash
+python -m research.evaluate --checkpoint runs/iam_grid/2M_lstm_s42/best.pt
 
-**4. Recognize words, lines, or paragraphs** with the separate pretrained TrOCR CLI baseline. The first use
-downloads the model and processor from Hugging Face; model weights are about 1.33 GB.
+Aggregate over seeds:
 
-```bash
-python -m hcr.predict --image samples/word.png --mode word --save-vis out_word.png
-python -m hcr.predict --image samples/sentence.png --mode paragraph --save-vis out_page.png
-```
+bash
+python -m research.aggregate_results --runs-dir runs/iam_grid --out runs/summary.json
+Files written for each run
+File	Content
+config.json	All arguments, parameter count, vocabulary size
+vocab.json	Character vocabulary
+best.pt	Checkpoint with the lowest validation CER
+history.json	Per-epoch training loss, validation CER and WER, time
+test_metrics.json	Test CER and WER (after research.evaluate)
+test_predictions.json	Reference and predicted text for every test line
 
-Text modes detect line crops and pass intact grayscale lines to TrOCR; they do not split
-natural handwriting into character contours. Beam alternatives are ranked sequences,
-not confidence estimates. `--checkpoint` is needed only for `--mode single`.
+runs/ and *.pt are git-ignored. Copy the small result files you want to keep (configs, histories, metrics) into a tracked results/ folder.
 
-**Compare synthetic BiLSTM-CTC and BiGRU-CTC**
+Experimental protocol
+Fixed across all runs: data splits, vocabulary, preprocessing, AdamW optimizer, learning rate 1e-3, batch size 32, gradient clipping at 5.0, 30 epochs.
+Seeds: 42, 123, 2024, 7, 99.
+Model selection uses validation CER only. The test set is evaluated once per run on the selected checkpoint.
+Metrics: CER and WER with jiwer (greedy CTC decoding, no language model).
+Reported statistics: mean and standard deviation over seeds. Significance is tested with a paired bootstrap over test lines, not over seeds.
+Preliminary observation
 
-```bash
-python -m hcr.compare_crnn --dataset balanced --train-size 1024 --validation-size 256 --test-size 512 --epochs 3 --seed 42
-```
+A single complete 1M-budget BiGRU run (seed 42) reached 16.57% validation CER and 21.44% test CER (56.58% WER). This used the small-RNN configuration described under Known limitations, so it is a pipeline check, not a result. It will be replaced once the full grid has run.
 
-The runner creates deterministic synthetic words once and trains both recurrent types
-with the same seed, data order, and epoch count. It reports synthetic-test CER, WER, and
-exact match, then compares predictions on `samples/word.png` (`Dee`) and
-`samples/mixed.png` (`B8Cd7`) against contour+CNN and TrOCR. Results from the 3-epoch
-CPU run:
+Roadmap
+[x] IAM-line loader with variable-width padding for CTC
+[x] Configurable CRNN (--rnn none|gru|lstm, --no-cnn)
+[x] Training, evaluation and aggregation scripts
+[x] Resume-safe experiment runner (skips finished runs)
+[ ] Configurable CNN width so that 0.5M and 1M budgets are meaningful
+[ ] Parameter matcher that searches hidden size and layers and fails loudly when a target is unreachable
+[ ] Learning-rate schedule and data augmentation, then freeze the recipe
+[ ] Per-epoch history logging and a completion marker for every run
+[ ] Ablation runner for the four architectures
+[ ] Latency measurement (CPU, batch size 1, warm-up, median and 95th percentile)
+[ ] Paired bootstrap and multiple-comparison correction
+[ ] Figures: CER vs parameters, CER vs latency, Pareto frontier, error analysis
+[ ] Second dataset
+[ ] Optional: distillation from a BiLSTM teacher to a BiGRU student
+Known limitations
+The default CNN dominates the parameter count at small budgets (see above).
+Training currently uses a constant learning rate and no augmentation, and the validation curve is noisy from epoch to epoch.
+zero_infinity=True in the CTC loss hides samples whose downsampled width is shorter than the transcript. These are not yet counted or logged.
+Evaluation does not yet check that a run finished training.
+No writer IDs are available in the Hugging Face copy of the dataset.
+Results come from one dataset (IAM) and greedy decoding only.
+References
+B. Shi, X. Bai, C. Yao, "An end-to-end trainable neural network for image-based sequence recognition and its application to scene text recognition," IEEE TPAMI, 2017.
+A. Graves, S. Fernandez, F. Gomez, J. Schmidhuber, "Connectionist temporal classification: Labelling unsegmented sequence data with recurrent neural networks," ICML, 2006.
+K. Cho et al., "Learning phrase representations using RNN encoder-decoder for statistical machine translation," EMNLP, 2014.
+U.-V. Marti, H. Bunke, "The IAM-database: An English sentence database for offline handwriting recognition," IJDAR, 2002.
+License
 
-Each synthetic sample is one space-free random character string, so synthetic WER is
-effectively a whole-string exact-match error rate; it is not natural-language sentence WER.
-
-| Model | Synthetic test CER | Synthetic test WER | Exact match |
-|---|---:|---:|---:|
-| BiLSTM-CTC | 100.00% | 100.00% | 0.00% |
-| BiGRU-CTC | 97.31% | 100.00% | 0.00% |
-
-Real-image outputs (two examples only; qualitative, not a representative accuracy set):
-
-| Image (reference) | BiLSTM-CTC | BiGRU-CTC | Contour + CNN | TrOCR |
-|---|---|---|---|---|
-| `word.png` (`Dee`) | (empty) | (empty) | `Dee` | `De e` |
-| `mixed.png` (`B8Cd7`) | (empty) | (empty) | `B8Cd7` | `B8cd7` |
-
-At this small training budget neither CRNN learned useful word decoding; treat this as
-an architecture smoke comparison, not a competitive accuracy claim. Outputs, separate
-CRNN checkpoints, and row-level real predictions go to `runs/benchmarks/crnn_comparison/`.
-
-**5. Web app**
-
-```bash
-python app.py              # http://127.0.0.1:7860
-python app.py --share      # also create a temporary public link
-```
-
-All app modes use the same CRNN checkpoint: single-character input is treated as a
-one-character sequence, and text input is detected as lines before CTC decoding. The
-CharCNN and TrOCR paths remain available only through their separate CLI/benchmark tools.
-
-**6. Evaluate real handwriting**
-
-```bash
-python -m hcr.evaluate_htr --manifest samples/evaluation/manifest.csv
-```
-
-Create a labeled CSV using `samples/evaluation/manifest.template.csv` as its header:
-`image,reference_text,source,stratum,split,error_stage`. Image paths are relative to the
-CSV. Include at least 50 real examples from each stratum: `clean_scan`, `phone_photo`,
-`low_light`, `cursive`, `paragraph`, and `hard_case` (300 examples total). Evaluation rows
-must use `split=eval`. Attribute observed errors to `capture`, `line_detection`,
-`recognition`, `ordering`, or `post_correction`. Reports include CER, WER, exact match,
-and per-stratum/per-stage results. Do not use training examples for evaluation.
-
-To temperature-calibrate isolated-character scores, prepare a separate CSV with
-`image,label,split`, at least 30 held-out crops with `split=temperature` and another 30
-with `split=threshold`. The sets are kept separate: one fits the temperature and the
-other selects the review threshold. Do not reuse training or text-evaluation images.
-Then run:
-
-```bash
-python -m hcr.calibrate_char --checkpoint samples/runs/byclass/best.pt --manifest data/calibration/characters.csv
-```
-
-This writes a checkpoint sidecar that CharCNN CLI prediction loads automatically; the
-CRNN-only web app does not use this calibration. Its threshold targets 90% accuracy among
-accepted calibration examples; this is not a guarantee of future accuracy. Without a
-sidecar, top-three values are reported as uncalibrated raw scores. Use the header in
-`samples/evaluation/char_calibration.template.csv`.
-
-**7. Fine-tune on IAM or consented app samples**
-
-Prepare line images and a CSV containing `image,reference_text,split`, with rows assigned
-to `train` or `val`; paths are relative to the CSV. IAM access and data preparation are
-not bundled. Then run:
-
-```bash
-python -m hcr.train_htr --manifest data/iam/lines.csv --epochs 3 --batch-size 1
-```
-
-Training applies mild rotation, perspective, brightness/contrast, and blur augmentation,
-selects the best checkpoint by validation CER, and records validation CER/WER. This is
-the optional TrOCR CLI fine-tuning path; it does not change the CRNN-only app. To select a
-fine-tuned TrOCR model in the CLI, set `HCR_TROCR_MODEL` before running prediction. To
-select a different CRNN checkpoint in the app, set `HCR_CRNN_CHECKPOINT`. In PowerShell:
-
-```powershell
-$env:HCR_TROCR_MODEL = "runs/htr/fine-tuned"
-$env:HCR_CRNN_CHECKPOINT = "runs/crnn/best.pt"
-python -m hcr.predict --image samples/word.png --mode word
-python app.py --port 7863
-```
-
-## Typical results
-
-Approximate ranges you can expect after 10 to 15 epochs (exact numbers vary by seed and hardware):
-
-| Dataset | Classes | Test accuracy |
-|---|---|---|
-| MNIST | 10 | ~99.5% |
-| EMNIST digits | 10 | ~99.7% |
-| EMNIST letters | 26 | ~94 to 95% |
-| EMNIST balanced | 47 | ~89 to 91% |
-| EMNIST byclass | 62 | ~86 to 88% |
-
-Letters like `O`/`0`, `I`/`l`/`1`, and `S`/`5` are inherently ambiguous in EMNIST, so the
-confusion matrix will show errors there. That is expected.
-
-## Ideas to extend
-
-- Try a Vision Transformer and compare against the SE-ResNet CharCNN
-- Add an optional domain lexicon after line-level decoding for constrained fields
-- Expand the consented real-image evaluation set and fine-tune TrOCR on its error cases
-
-## License
-
-MIT. See `LICENSE`.
+MIT. See LICENSE. The IAM database and the Hugging Face dataset have their own terms of use.
