@@ -22,7 +22,7 @@ import numpy as np
 from scipy.stats import wilcoxon
 
 from research.common import append_csv, read_json, write_json
-from research.evaluate import RunNotFinished, require_done
+from research.evaluate import RunNotFinished, metrics_path, require_done
 
 N_BOOTSTRAP = 2000
 PAIRS = (
@@ -31,8 +31,8 @@ PAIRS = (
 )
 SUMMARY_FIELDS = [
     "dataset", "budget", "family", "frontend", "cnn_width", "hidden", "layers", "seeds", "params",
-    "val_cer_mean", "val_cer_std", "test_cer_mean", "test_cer_std", "test_exact_mean",
-    "test_exact_std", "latency_median_ms",
+    "val_cer_mean", "val_cer_std", "test_cer_mean", "test_cer_std", "test_wer_mean", "test_wer_std",
+    "test_exact_mean", "test_exact_std", "latency_median_ms",
 ]
 COMPARISON_FIELDS = [
     "dataset", "budget", "pair", "model_a", "model_b", "a_runs", "b_runs", "a_cer_mean", "a_cer_std",
@@ -72,7 +72,7 @@ def load_run(run_dir: str | Path) -> dict:
     """Load done.json, test summary, per-line predictions and latency for a finished run."""
     run_dir = Path(run_dir)
     done = require_done(run_dir)
-    summary_path = run_dir / "test_summary.json"
+    summary_path = metrics_path(run_dir, "test")
     latency_path = run_dir / "latency.json"
     return {
         "dir": run_dir,
@@ -95,11 +95,21 @@ def _num(value):
         return value
 
 
+def budget_label(config: dict) -> str:
+    """Budget name; runs without a matched budget are labelled by purpose."""
+    if config.get("budget"):
+        return config["budget"]
+    run_name = config.get("run_name") or ""
+    if "capacity" in run_name:
+        return "capacity"
+    return "custom"
+
+
 def config_key(run: dict) -> tuple:
     config = run["done"]["config"]
     return (
         config["dataset"],
-        config.get("budget") or "custom",
+        budget_label(config),
         run_family(run),
         _num(config.get("cnn_width")),
         config.get("hidden"),
@@ -224,7 +234,7 @@ def compare_runs(runs_a: list[dict], runs_b: list[dict], *, n_boot: int = N_BOOT
     config = runs_a[0]["done"]["config"]
     return {
         "dataset": config["dataset"],
-        "budget": config.get("budget") or "custom",
+        "budget": budget_label(config),
         "pair": "",
         "model_a": model_label(key_a),
         "model_b": model_label(key_b),
@@ -292,12 +302,12 @@ def pairwise_budget_tests(runs: list[dict], *, pairs=PAIRS, n_boot: int = N_BOOT
         dataset_runs = [run for run in usable if run["done"]["config"]["dataset"] == dataset]
         for family_a, family_b in pairs:
             pair_rows: list[dict] = []
-            for budget in sorted({run["done"]["config"].get("budget") or "custom" for run in dataset_runs}):
+            for budget in sorted({budget_label(run["done"]["config"]) for run in dataset_runs}):
                 pool_a = [r for r in dataset_runs
-                          if (r["done"]["config"].get("budget") or "custom") == budget
+                          if budget_label(r["done"]["config"]) == budget
                           and run_family(r) == family_a]
                 pool_b = [r for r in dataset_runs
-                          if (r["done"]["config"].get("budget") or "custom") == budget
+                          if budget_label(r["done"]["config"]) == budget
                           and run_family(r) == family_b]
                 runs_a, runs_b = primary_group(pool_a), primary_group(pool_b)
                 if not runs_a or not runs_b:
@@ -321,12 +331,13 @@ def _apply_holm(rows: list[dict]) -> None:
 
 
 def summarise_runs(runs: list[dict]) -> list[dict]:
-    """Mean and std across seeds for every finished config (needs test_summary for CER)."""
+    """Mean and std across seeds for every finished config (needs test_metrics for CER/WER)."""
     rows = []
     for key, group in sorted(group_runs_by_config(_usable(runs)).items(), key=lambda item: str(item[0])):
         dataset, budget, family, width, hidden, layers = key
         config = group[0]["done"]["config"]
         test_cers = [run["summary"]["cer"] for run in group]
+        test_wers = [run["summary"]["wer"] for run in group if run["summary"].get("wer") is not None]
         exacts = [run["summary"]["exact_match"] for run in group]
         val_cers = [run["done"].get("best_val_cer") for run in group if run["done"].get("best_val_cer") is not None]
         latencies = []
@@ -336,6 +347,7 @@ def summarise_runs(runs: list[dict]) -> list[dict]:
                 if cpu_rows:
                     latencies.append(float(cpu_rows[0]["median_ms"]))
         test_mean, test_std = _stats(test_cers)
+        wer_mean, wer_std = _stats(test_wers)
         exact_mean, exact_std = _stats(exacts)
         val_mean, val_std = _stats(val_cers)
         rows.append({
@@ -344,6 +356,7 @@ def summarise_runs(runs: list[dict]) -> list[dict]:
             "layers": layers, "seeds": len(group), "params": group[0]["done"].get("params_total"),
             "val_cer_mean": val_mean, "val_cer_std": val_std,
             "test_cer_mean": test_mean, "test_cer_std": test_std,
+            "test_wer_mean": wer_mean, "test_wer_std": wer_std,
             "test_exact_mean": exact_mean, "test_exact_std": exact_std,
             "latency_median_ms": float(np.mean(latencies)) if latencies else None,
         })
@@ -444,8 +457,9 @@ def main(argv=None) -> None:
 
 
 def format_summary(rows: list[dict]) -> str:
-    header = "| dataset | budget | model | seeds | params | val CER | test CER | exact match | latency (ms) |"
-    lines = [header, "|---|---|---|---|---|---|---|---|---|"]
+    header = ("| dataset | budget | model | seeds | params | val CER | test CER | test WER | "
+              "exact match | latency (ms) |")
+    lines = [header, "|---|---|---|---|---|---|---|---|---|---|"]
     for row in rows:
         latency = f"{row['latency_median_ms']:.2f}" if row["latency_median_ms"] is not None else "—"
         lines.append(
@@ -453,6 +467,7 @@ def format_summary(rows: list[dict]) -> str:
             f"h{row['hidden']} l{row['layers']} | {row['seeds']} | {row['params']:,} | "
             f"{row['val_cer_mean']:.4f} ± {row['val_cer_std']:.4f} | "
             f"{row['test_cer_mean']:.4f} ± {row['test_cer_std']:.4f} | "
+            f"{row.get('test_wer_mean', float('nan')):.4f} ± {row.get('test_wer_std', float('nan')):.4f} | "
             f"{row['test_exact_mean']:.4f} ± {row['test_exact_std']:.4f} | {latency} |"
         )
     return "\n".join(lines)

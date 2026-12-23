@@ -1,9 +1,12 @@
-"""Run the headline ablations and the wider sweep; append every finished run to results.csv.
+"""Run the headline ablations, the wider sweep and the capacity sweep; append every finished run to results.csv.
 
 Headline configs (5 seeds by default): for every parameter budget, CNN + linear,
 CNN + BiGRU, CNN + BiLSTM and BiGRU on raw pixels (``--no-cnn``). The wider sweep
 uses the runner's nearest rival grid points (``candidates`` in the matched-budget
-file) with 1 seed.
+file) with 1 seed. The capacity sweep (1 seed by default) uses a fixed CNN width
+1.0: hidden {64, 128, 256, 384} x layers {1, 2, 3} for GRU and LSTM (24 runs),
+plus CNN widths {0.5, 1.0, 1.5} for GRU and LSTM at hidden 128, layers 2 (width
+1.0 is already in the grid, so 4 extra runs -> 28 capacity runs per dataset).
 
 * A run is skipped only if ``done.json`` already exists in its folder.
 * Each finished run is evaluated on the test split (if needed) and appended once
@@ -22,16 +25,23 @@ import sys
 from pathlib import Path
 
 from research.common import append_csv, read_json
-from research.evaluate import RunNotFinished, evaluate_run, require_done
+from research.evaluate import RunNotFinished, evaluate_run, metrics_path, require_done
 from research.parameter_matcher import load_budgets
 
 RESULT_FIELDS = [
     "run_name", "subset", "dataset", "budget", "rnn_type", "frontend", "cnn_width", "hidden",
     "layers", "seed", "params", "cnn_params", "rnn_params", "fc_params", "best_val_cer",
-    "best_epoch", "test_cer", "test_exact_match", "test_lines", "training_seconds",
+    "best_epoch", "test_cer", "test_wer", "test_exact_match", "test_lines", "training_seconds",
     "peak_gpu_memory_mb", "out_dir", "completed_at",
 ]
 HEADLINE_FAMILIES = (("none", "linear"), ("gru", "gru"), ("lstm", "lstm"), ("raw_gru", "raw"))
+CAPACITY_FAMILIES = ("gru", "lstm")
+CAPACITY_HIDDENS = (64, 128, 256, 384)
+CAPACITY_LAYERS = (1, 2, 3)
+CAPACITY_CNN_WIDTHS = (0.5, 1.0, 1.5)
+CAPACITY_BASE_HIDDEN = 128
+CAPACITY_BASE_LAYERS = 2
+CAPACITY_FIXED_CNN_WIDTH = 1.0
 
 
 def _headline_flags(rnn_key: str) -> list[str]:
@@ -40,8 +50,46 @@ def _headline_flags(rnn_key: str) -> list[str]:
     return ["--rnn", rnn_key]
 
 
+def build_capacity_plan(dataset: str, runs_root: Path, seeds, cnn_widths=CAPACITY_CNN_WIDTHS) -> list[dict]:
+    """Capacity sweep: hidden x layers at CNN width 1.0, plus other CNN widths at h128 l2."""
+    plan: list[dict] = []
+    for rnn_key in CAPACITY_FAMILIES:
+        for seed in seeds:
+            for hidden in CAPACITY_HIDDENS:
+                for layers in CAPACITY_LAYERS:
+                    name = f"{dataset}-capacity-{rnn_key}-h{hidden}-l{layers}-s{seed}"
+                    plan.append({
+                        "name": name, "subset": "capacity", "dataset": dataset,
+                        "budget": None, "family": rnn_key, "rnn_key": rnn_key,
+                        "seed": seed, "out_dir": runs_root / name,
+                        "extra": [
+                            "--rnn", rnn_key, "--hidden", str(hidden), "--layers", str(layers),
+                            "--cnn-width", f"{CAPACITY_FIXED_CNN_WIDTH:.3f}", "--seed", str(seed),
+                            "--run-name", name,
+                        ],
+                    })
+            for cnn_width in cnn_widths:
+                if abs(float(cnn_width) - CAPACITY_FIXED_CNN_WIDTH) < 1e-9:
+                    continue  # already trained by the hidden x layers grid above
+                name = (f"{dataset}-capacity-{rnn_key}-w{cnn_width:.2f}-"
+                        f"h{CAPACITY_BASE_HIDDEN}-l{CAPACITY_BASE_LAYERS}-s{seed}")
+                plan.append({
+                    "name": name, "subset": "capacity", "dataset": dataset,
+                    "budget": None, "family": rnn_key, "rnn_key": rnn_key,
+                    "seed": seed, "out_dir": runs_root / name,
+                    "extra": [
+                        "--rnn", rnn_key, "--hidden", str(CAPACITY_BASE_HIDDEN),
+                        "--layers", str(CAPACITY_BASE_LAYERS),
+                        "--cnn-width", f"{cnn_width:.3f}", "--seed", str(seed),
+                        "--run-name", name,
+                    ],
+                })
+    return plan
+
+
 def build_plan(*, datasets, budgets_path, runs_root: Path, headline_seeds, sweep_seeds,
-               headline: bool = True, sweep: bool = True) -> list[dict]:
+               headline: bool = True, sweep: bool = True, capacity: bool = True,
+               capacity_seeds=(0,), capacity_cnn_widths=CAPACITY_CNN_WIDTHS) -> list[dict]:
     """Return the list of planned runs (name, family, seed, extra CLI flags)."""
     document = load_budgets(budgets_path)
     plan: list[dict] = []
@@ -78,6 +126,8 @@ def build_plan(*, datasets, budgets_path, runs_root: Path, headline_seeds, sweep
                                     "--seed", str(seed), "--run-name", name,
                                 ],
                             })
+        if capacity:
+            plan.extend(build_capacity_plan(dataset, runs_root, capacity_seeds, capacity_cnn_widths))
     return plan
 
 
@@ -97,7 +147,7 @@ def record_run(out_dir: str | Path, results_csv: str | Path, *, subset: str | No
     results_csv = Path(results_csv)
     done = require_done(out_dir)
     config = done["config"]
-    summary_path = out_dir / f"{split}_summary.json"
+    summary_path = metrics_path(out_dir, split)
     if summary_path.exists():
         summary = read_json(summary_path)
     else:
@@ -113,7 +163,8 @@ def record_run(out_dir: str | Path, results_csv: str | Path, *, subset: str | No
     rnn_type = "raw_gru" if frontend == "pixel" else config.get("rnn_type")
     row = {
         "run_name": result_name,
-        "subset": subset or ("sweep" if "-alt" in result_name else "headline"),
+        "subset": subset or ("capacity" if "capacity" in result_name
+                             else "sweep" if "-alt" in result_name else "headline"),
         "dataset": config["dataset"],
         "budget": config.get("budget"),
         "rnn_type": rnn_type,
@@ -129,6 +180,7 @@ def record_run(out_dir: str | Path, results_csv: str | Path, *, subset: str | No
         "best_val_cer": done.get("best_val_cer"),
         "best_epoch": done.get("best_epoch"),
         "test_cer": summary.get("cer"),
+        "test_wer": summary.get("wer"),
         "test_exact_match": summary.get("exact_match"),
         "test_lines": summary.get("lines"),
         "training_seconds": done.get("training_seconds"),
@@ -151,6 +203,10 @@ def main(argv=None) -> None:
     parser.add_argument("--sweep-seeds", type=int, nargs="+", default=[0])
     parser.add_argument("--no-headline", action="store_true")
     parser.add_argument("--no-sweep", action="store_true")
+    parser.add_argument("--no-capacity", action="store_true")
+    parser.add_argument("--capacity-seeds", type=int, nargs="+", default=[0])
+    parser.add_argument("--capacity-cnn-width", type=float, nargs="+", default=list(CAPACITY_CNN_WIDTHS),
+                        help="CNN widths for the capacity sweep at hidden 128, layers 2")
     parser.add_argument("--dry-run", action="store_true", help="print commands without running")
     # Training passthrough
     parser.add_argument("--manifest", default=None)
@@ -173,7 +229,8 @@ def main(argv=None) -> None:
     plan = build_plan(
         datasets=args.dataset, budgets_path=args.budgets, runs_root=runs_root,
         headline_seeds=args.headline_seeds, sweep_seeds=args.sweep_seeds,
-        headline=not args.no_headline, sweep=not args.no_sweep,
+        headline=not args.no_headline, sweep=not args.no_sweep, capacity=not args.no_capacity,
+        capacity_seeds=args.capacity_seeds, capacity_cnn_widths=args.capacity_cnn_width,
     )
     passthrough: list[str] = []
     for flag, value in (
@@ -189,7 +246,8 @@ def main(argv=None) -> None:
         passthrough.append("--augment")
 
     print(f"{len(plan)} planned runs ({sum(p['subset'] == 'headline' for p in plan)} headline, "
-          f"{sum(p['subset'] == 'sweep' for p in plan)} sweep)")
+          f"{sum(p['subset'] == 'sweep' for p in plan)} sweep, "
+          f"{sum(p['subset'] == 'capacity' for p in plan)} capacity)")
     failures: list[str] = []
     for entry in plan:
         out_dir: Path = entry["out_dir"]

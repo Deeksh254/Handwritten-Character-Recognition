@@ -2,6 +2,8 @@
   "generated_by": "research/parameter_matcher.py",
   "vocab_size": 76,
   "tolerance": 0.03,
+  "min_rnn_share": 0.4,
+  "rules": "GRU and LSTM share one (cnn_width, layers); only hidden differs. RNN parameters are at least min_rnn_share of the total. Raw-pixel BiGRU is matched separately.",
   "grid": {
     "cnn_width": [
       0.25,
@@ -13,67 +15,129 @@
     ],
     "hidden": [
       16,
+      20,
       24,
+      28,
       32,
+      36,
       40,
+      44,
       48,
+      52,
       56,
+      60,
       64,
+      68,
       72,
+      76,
       80,
+      84,
       88,
+      92,
       96,
+      100,
       104,
+      108,
       112,
+      116,
       120,
+      124,
       128,
+      132,
       136,
+      140,
       144,
+      148,
       152,
+      156,
       160,
+      164,
       168,
+      172,
       176,
+      180,
       184,
+      188,
       192,
+      196,
       200,
+      204,
       208,
+      212,
       216,
+      220,
       224,
+      228,
       232,
+      236,
       240,
+      244,
       248,
+      252,
       256,
+      260,
       264,
+      268,
       272,
+      276,
       280,
+      284,
       288,
+      292,
       296,
+      300,
       304,
+      308,
       312,
+      316,
       320,
+      324,
       328,
+      332,
       336,
+      340,
       344,
+      348,
       352,
+      356,
       360,
+      364,
       368,
+      372,
       376,
+      380,
       384,
+      388,
       392,
+      396,
       400,
+      404,
       408,
+      412,
       416,
+      420,
       424,
+      428,
       432,
+      436,
       440,
+      444,
       448,
+      452,
       456,
+      460,
       464,
+      468,
       472,
+      476,
       480,
+      484,
       488,
+      492,
       496,
+      500,
       504,
+      508,
       512
     ],
     "layers": [
@@ -87,6 +151,10 @@
       "name": "0.5m",
       "target_m": 0.5,
       "target_params": 500000,
+      "shared_cnn": {
+        "cnn_width": 0.5,
+        "layers": 1
+      },
       "matches": {
         "gru": {
           "rnn_type": "gru",
@@ -96,6 +164,7 @@
           "layers": 1,
           "params": 499757,
           "relative_error": 0.000486,
+          "rnn_share": 0.47370221927856937,
           "split": {
             "cnn": 240768,
             "rnn": 236736,
@@ -111,6 +180,7 @@
               "layers": 1,
               "params": 499757,
               "relative_error": 0.000486,
+              "rnn_share": 0.47370221927856937,
               "split": {
                 "cnn": 240768,
                 "rnn": 236736,
@@ -121,61 +191,65 @@
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 96,
-              "layers": 3,
-              "params": 502733,
-              "relative_error": 0.005466,
+              "cnn_width": 0.5,
+              "hidden": 148,
+              "layers": 1,
+              "params": 510501,
+              "relative_error": 0.021002,
+              "rnn_share": 0.4835720204269923,
               "split": {
-                "cnn": 60480,
-                "rnn": 427392,
-                "fc": 14861,
-                "total": 502733
+                "cnn": 240768,
+                "rnn": 246864,
+                "fc": 22869,
+                "total": 510501
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
               "cnn_width": 0.5,
-              "hidden": 88,
-              "layers": 2,
-              "params": 509949,
-              "relative_error": 0.019898,
+              "hidden": 140,
+              "layers": 1,
+              "params": 489205,
+              "relative_error": 0.02159,
+              "rnn_share": 0.4636093253339602,
               "split": {
                 "cnn": 240768,
-                "rnn": 255552,
-                "fc": 13629,
-                "total": 509949
+                "rnn": 226800,
+                "fc": 21637,
+                "total": 489205
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 232,
+              "cnn_width": 0.5,
+              "hidden": 136,
               "layers": 1,
-              "params": 511101,
-              "relative_error": 0.022202,
+              "params": 478845,
+              "relative_error": 0.04231,
+              "rnn_share": 0.4532907308210381,
               "split": {
-                "cnn": 60480,
-                "rnn": 414816,
-                "fc": 35805,
-                "total": 511101
+                "cnn": 240768,
+                "rnn": 217056,
+                "fc": 21021,
+                "total": 478845
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 224,
+              "cnn_width": 0.5,
+              "hidden": 152,
               "layers": 1,
-              "params": 484813,
-              "relative_error": 0.030374,
+              "params": 521437,
+              "relative_error": 0.042874,
+              "rnn_share": 0.49322161641770723,
               "split": {
-                "cnn": 60480,
-                "rnn": 389760,
-                "fc": 34573,
-                "total": 484813
+                "cnn": 240768,
+                "rnn": 257184,
+                "fc": 23485,
+                "total": 521437
               }
             }
           ]
@@ -188,6 +262,7 @@
           "layers": 1,
           "params": 499325,
           "relative_error": 0.00135,
+          "rnn_share": 0.4806488759825765,
           "split": {
             "cnn": 240768,
             "rnn": 240000,
@@ -203,6 +278,7 @@
               "layers": 1,
               "params": 499325,
               "relative_error": 0.00135,
+              "rnn_share": 0.4806488759825765,
               "split": {
                 "cnn": 240768,
                 "rnn": 240000,
@@ -214,60 +290,64 @@
               "rnn_type": "lstm",
               "frontend": "cnn",
               "cnn_width": 0.5,
-              "hidden": 72,
-              "layers": 2,
-              "params": 493853,
-              "relative_error": 0.012294,
+              "hidden": 124,
+              "layers": 1,
+              "params": 511909,
+              "relative_error": 0.023818,
+              "rnn_share": 0.49221248307804705,
               "split": {
                 "cnn": 240768,
-                "rnn": 241920,
-                "fc": 11165,
-                "total": 493853
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 192,
-              "layers": 1,
-              "params": 486413,
-              "relative_error": 0.027174,
-              "split": {
-                "cnn": 60480,
-                "rnn": 396288,
-                "fc": 29645,
-                "total": 486413
+                "rnn": 251968,
+                "fc": 19173,
+                "total": 511909
               }
             },
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
               "cnn_width": 0.5,
-              "hidden": 56,
-              "layers": 3,
-              "params": 485117,
-              "relative_error": 0.029766,
+              "hidden": 116,
+              "layers": 1,
+              "params": 486997,
+              "relative_error": 0.026006,
+              "rnn_share": 0.46876674804978263,
               "split": {
                 "cnn": 240768,
-                "rnn": 235648,
-                "fc": 8701,
-                "total": 485117
+                "rnn": 228288,
+                "fc": 17941,
+                "total": 486997
               }
             },
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 200,
+              "cnn_width": 0.5,
+              "hidden": 128,
               "layers": 1,
-              "params": 516957,
-              "relative_error": 0.033914,
+              "params": 524749,
+              "relative_error": 0.049498,
+              "rnn_share": 0.5034635606737697,
               "split": {
-                "cnn": 60480,
-                "rnn": 425600,
-                "fc": 30877,
-                "total": 516957
+                "cnn": 240768,
+                "rnn": 264192,
+                "fc": 19789,
+                "total": 524749
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.5,
+              "hidden": 112,
+              "layers": 1,
+              "params": 474925,
+              "relative_error": 0.05015,
+              "rnn_share": 0.4565605095541401,
+              "split": {
+                "cnn": 240768,
+                "rnn": 216832,
+                "fc": 17325,
+                "total": 474925
               }
             }
           ]
@@ -280,6 +360,7 @@
           "layers": 1,
           "params": 505501,
           "relative_error": 0.011002,
+          "rnn_share": 0.924294907428472,
           "split": {
             "cnn": 0,
             "rnn": 467232,
@@ -295,6 +376,7 @@
               "layers": 1,
               "params": 505501,
               "relative_error": 0.011002,
+              "rnn_share": 0.924294907428472,
               "split": {
                 "cnn": 0,
                 "rnn": 467232,
@@ -306,10 +388,43 @@
               "rnn_type": "gru",
               "frontend": "pixel",
               "cnn_width": 0.0,
+              "hidden": 132,
+              "layers": 2,
+              "params": 492437,
+              "relative_error": 0.015126,
+              "rnn_share": 0.9585632273773091,
+              "split": {
+                "cnn": 0,
+                "rnn": 472032,
+                "fc": 20405,
+                "total": 492437
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 244,
+              "layers": 1,
+              "params": 491493,
+              "relative_error": 0.017014,
+              "rnn_share": 0.923390567108789,
+              "split": {
+                "cnn": 0,
+                "rnn": 453840,
+                "fc": 37653,
+                "total": 491493
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
               "hidden": 104,
               "layers": 3,
               "params": 514045,
               "relative_error": 0.02809,
+              "rnn_share": 0.9686934023285899,
               "split": {
                 "cnn": 0,
                 "rnn": 497952,
@@ -321,45 +436,16 @@
               "rnn_type": "gru",
               "frontend": "pixel",
               "cnn_width": 0.0,
-              "hidden": 136,
-              "layers": 2,
-              "params": 520413,
-              "relative_error": 0.040826,
-              "split": {
-                "cnn": 0,
-                "rnn": 499392,
-                "fc": 21021,
-                "total": 520413
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 240,
+              "hidden": 252,
               "layers": 1,
-              "params": 477677,
-              "relative_error": 0.044646,
+              "params": 519701,
+              "relative_error": 0.039402,
+              "rnn_share": 0.9251781312716351,
               "split": {
                 "cnn": 0,
-                "rnn": 440640,
-                "fc": 37037,
-                "total": 477677
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 256,
-              "layers": 1,
-              "params": 534093,
-              "relative_error": 0.068186,
-              "split": {
-                "cnn": 0,
-                "rnn": 494592,
-                "fc": 39501,
-                "total": 534093
+                "rnn": 480816,
+                "fc": 38885,
+                "total": 519701
               }
             }
           ]
@@ -370,95 +456,105 @@
       "name": "1m",
       "target_m": 1.0,
       "target_params": 1000000,
+      "shared_cnn": {
+        "cnn_width": 0.75,
+        "layers": 1
+      },
       "matches": {
         "gru": {
           "rnn_type": "gru",
           "frontend": "cnn",
-          "cnn_width": 1.0,
-          "hidden": 16,
-          "layers": 3,
-          "params": 999213,
-          "relative_error": 0.000787,
+          "cnn_width": 0.75,
+          "hidden": 188,
+          "layers": 1,
+          "params": 1000789,
+          "relative_error": 0.000789,
+          "rnn_share": 0.43055629108633287,
           "split": {
-            "cnn": 960768,
-            "rnn": 35904,
-            "fc": 2541,
-            "total": 999213
+            "cnn": 540864,
+            "rnn": 430896,
+            "fc": 29029,
+            "total": 1000789
           },
           "candidates": [
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 16,
-              "layers": 3,
-              "params": 999213,
-              "relative_error": 0.000787,
-              "split": {
-                "cnn": 960768,
-                "rnn": 35904,
-                "fc": 2541,
-                "total": 999213
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 352,
+              "cnn_width": 0.75,
+              "hidden": 188,
               "layers": 1,
-              "params": 997581,
-              "relative_error": 0.002419,
+              "params": 1000789,
+              "relative_error": 0.000789,
+              "rnn_share": 0.43055629108633287,
               "split": {
-                "cnn": 60480,
-                "rnn": 882816,
-                "fc": 54285,
-                "total": 997581
+                "cnn": 540864,
+                "rnn": 430896,
+                "fc": 29029,
+                "total": 1000789
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 24,
+              "cnn_width": 0.75,
+              "hidden": 184,
               "layers": 1,
-              "params": 1005149,
-              "relative_error": 0.005149,
+              "params": 986589,
+              "relative_error": 0.013411,
+              "rnn_share": 0.4229846471022888,
               "split": {
-                "cnn": 960768,
-                "rnn": 40608,
-                "fc": 3773,
-                "total": 1005149
+                "cnn": 540864,
+                "rnn": 417312,
+                "fc": 28413,
+                "total": 986589
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 16,
-              "layers": 2,
-              "params": 994413,
-              "relative_error": 0.005587,
+              "cnn_width": 0.75,
+              "hidden": 192,
+              "layers": 1,
+              "params": 1015181,
+              "relative_error": 0.015181,
+              "rnn_share": 0.4380223822155852,
               "split": {
-                "cnn": 960768,
-                "rnn": 31104,
-                "fc": 2541,
-                "total": 994413
+                "cnn": 540864,
+                "rnn": 444672,
+                "fc": 29645,
+                "total": 1015181
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 160,
-              "layers": 2,
-              "params": 1006605,
-              "relative_error": 0.006605,
+              "cnn_width": 0.75,
+              "hidden": 180,
+              "layers": 1,
+              "params": 972581,
+              "relative_error": 0.027419,
+              "rnn_share": 0.41530731116482844,
               "split": {
-                "cnn": 240768,
-                "rnn": 741120,
-                "fc": 24717,
-                "total": 1006605
+                "cnn": 540864,
+                "rnn": 403920,
+                "fc": 27797,
+                "total": 972581
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "cnn",
+              "cnn_width": 0.75,
+              "hidden": 196,
+              "layers": 1,
+              "params": 1029765,
+              "relative_error": 0.029765,
+              "rnn_share": 0.4453831699465412,
+              "split": {
+                "cnn": 540864,
+                "rnn": 458640,
+                "fc": 30261,
+                "total": 1029765
               }
             }
           ]
@@ -467,90 +563,96 @@
           "rnn_type": "lstm",
           "frontend": "cnn",
           "cnn_width": 0.75,
-          "hidden": 96,
-          "layers": 2,
-          "params": 1001165,
-          "relative_error": 0.001165,
+          "hidden": 156,
+          "layers": 1,
+          "params": 1001765,
+          "relative_error": 0.001765,
+          "rnn_share": 0.4360304063328226,
           "split": {
             "cnn": 540864,
-            "rnn": 445440,
-            "fc": 14861,
-            "total": 1001165
+            "rnn": 436800,
+            "fc": 24101,
+            "total": 1001765
           },
           "candidates": [
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
               "cnn_width": 0.75,
-              "hidden": 96,
-              "layers": 2,
-              "params": 1001165,
-              "relative_error": 0.001165,
+              "hidden": 156,
+              "layers": 1,
+              "params": 1001765,
+              "relative_error": 0.001765,
+              "rnn_share": 0.4360304063328226,
               "split": {
                 "cnn": 540864,
-                "rnn": 445440,
-                "fc": 14861,
-                "total": 1001165
+                "rnn": 436800,
+                "fc": 24101,
+                "total": 1001765
               }
             },
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 16,
+              "cnn_width": 0.75,
+              "hidden": 152,
               "layers": 1,
-              "params": 998381,
-              "relative_error": 0.001619,
+              "params": 985085,
+              "relative_error": 0.014915,
+              "rnn_share": 0.42710629032012465,
               "split": {
-                "cnn": 960768,
-                "rnn": 35072,
-                "fc": 2541,
-                "total": 998381
+                "cnn": 540864,
+                "rnn": 420736,
+                "fc": 23485,
+                "total": 985085
               }
             },
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 136,
-              "layers": 2,
-              "params": 997277,
-              "relative_error": 0.002723,
-              "split": {
-                "cnn": 240768,
-                "rnn": 735488,
-                "fc": 21021,
-                "total": 997277
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 16,
-              "layers": 2,
-              "params": 1004781,
-              "relative_error": 0.004781,
-              "split": {
-                "cnn": 960768,
-                "rnn": 41472,
-                "fc": 2541,
-                "total": 1004781
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 0.25,
-              "hidden": 304,
+              "cnn_width": 0.75,
+              "hidden": 160,
               "layers": 1,
-              "params": 1007213,
-              "relative_error": 0.007213,
+              "params": 1018701,
+              "relative_error": 0.018701,
+              "rnn_share": 0.4448017622442699,
               "split": {
-                "cnn": 60480,
-                "rnn": 899840,
-                "fc": 46893,
-                "total": 1007213
+                "cnn": 540864,
+                "rnn": 453120,
+                "fc": 24717,
+                "total": 1018701
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.75,
+              "hidden": 148,
+              "layers": 1,
+              "params": 968661,
+              "relative_error": 0.031339,
+              "rnn_share": 0.41802859824025124,
+              "split": {
+                "cnn": 540864,
+                "rnn": 404928,
+                "fc": 22869,
+                "total": 968661
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.75,
+              "hidden": 164,
+              "layers": 1,
+              "params": 1035893,
+              "relative_error": 0.035893,
+              "rnn_share": 0.4534213475716121,
+              "split": {
+                "cnn": 540864,
+                "rnn": 469696,
+                "fc": 25333,
+                "total": 1035893
               }
             }
           ]
@@ -559,17 +661,50 @@
           "rnn_type": "gru",
           "frontend": "pixel",
           "cnn_width": 0.0,
-          "hidden": 192,
-          "layers": 2,
-          "params": 992717,
-          "relative_error": 0.007283,
+          "hidden": 364,
+          "layers": 1,
+          "params": 995253,
+          "relative_error": 0.004747,
+          "rnn_share": 0.943599265714346,
           "split": {
             "cnn": 0,
-            "rnn": 963072,
-            "fc": 29645,
-            "total": 992717
+            "rnn": 939120,
+            "fc": 56133,
+            "total": 995253
           },
           "candidates": [
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 364,
+              "layers": 1,
+              "params": 995253,
+              "relative_error": 0.004747,
+              "rnn_share": 0.943599265714346,
+              "split": {
+                "cnn": 0,
+                "rnn": 939120,
+                "fc": 56133,
+                "total": 995253
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 148,
+              "layers": 3,
+              "params": 1004997,
+              "relative_error": 0.004997,
+              "rnn_share": 0.9772447081931588,
+              "split": {
+                "cnn": 0,
+                "rnn": 982128,
+                "fc": 22869,
+                "total": 1004997
+              }
+            },
             {
               "rnn_type": "gru",
               "frontend": "pixel",
@@ -578,6 +713,7 @@
               "layers": 2,
               "params": 992717,
               "relative_error": 0.007283,
+              "rnn_share": 0.9701375114962271,
               "split": {
                 "cnn": 0,
                 "rnn": 963072,
@@ -593,6 +729,7 @@
               "layers": 1,
               "params": 1015021,
               "relative_error": 0.015021,
+              "rnn_share": 0.9440908119142363,
               "split": {
                 "cnn": 0,
                 "rnn": 958272,
@@ -608,41 +745,12 @@
               "layers": 1,
               "params": 975677,
               "relative_error": 0.024323,
+              "rnn_share": 0.9430989969016386,
               "split": {
                 "cnn": 0,
                 "rnn": 920160,
                 "fc": 55517,
                 "total": 975677
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 144,
-              "layers": 3,
-              "params": 953645,
-              "relative_error": 0.046355,
-              "split": {
-                "cnn": 0,
-                "rnn": 931392,
-                "fc": 22253,
-                "total": 953645
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 376,
-              "layers": 1,
-              "params": 1055133,
-              "relative_error": 0.055133,
-              "split": {
-                "cnn": 0,
-                "rnn": 997152,
-                "fc": 57981,
-                "total": 1055133
               }
             }
           ]
@@ -653,6 +761,10 @@
       "name": "2m",
       "target_m": 2.0,
       "target_params": 2000000,
+      "shared_cnn": {
+        "cnn_width": 0.25,
+        "layers": 3
+      },
       "matches": {
         "gru": {
           "rnn_type": "gru",
@@ -662,6 +774,7 @@
           "layers": 3,
           "params": 1997037,
           "relative_error": 0.0014815,
+          "rnn_share": 0.9536368129383682,
           "split": {
             "cnn": 60480,
             "rnn": 1904448,
@@ -677,6 +790,7 @@
               "layers": 3,
               "params": 1997037,
               "relative_error": 0.0014815,
+              "rnn_share": 0.9536368129383682,
               "split": {
                 "cnn": 60480,
                 "rnn": 1904448,
@@ -687,61 +801,65 @@
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 176,
-              "layers": 2,
-              "params": 2005933,
-              "relative_error": 0.0029665,
+              "cnn_width": 0.25,
+              "hidden": 212,
+              "layers": 3,
+              "params": 2069893,
+              "relative_error": 0.0349465,
+              "rnn_share": 0.9549711023709921,
               "split": {
-                "cnn": 960768,
-                "rnn": 1017984,
-                "fc": 27181,
-                "total": 2005933
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 296,
-              "layers": 1,
-              "params": 1990333,
-              "relative_error": 0.0048335,
-              "split": {
-                "cnn": 960768,
-                "rnn": 983904,
-                "fc": 45661,
-                "total": 1990333
+                "cnn": 60480,
+                "rnn": 1976688,
+                "fc": 32725,
+                "total": 2069893
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
               "cnn_width": 0.25,
-              "hidden": 272,
-              "layers": 2,
-              "params": 1989037,
-              "relative_error": 0.0054815,
+              "hidden": 204,
+              "layers": 3,
+              "params": 1925525,
+              "relative_error": 0.0372375,
+              "rnn_share": 0.9522348450422612,
               "split": {
                 "cnn": 60480,
-                "rnn": 1886592,
-                "fc": 41965,
-                "total": 1989037
+                "rnn": 1833552,
+                "fc": 31493,
+                "total": 1925525
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 1.25,
-              "hidden": 88,
+              "cnn_width": 0.25,
+              "hidden": 216,
               "layers": 3,
-              "params": 2011485,
-              "relative_error": 0.0057425,
+              "params": 2144093,
+              "relative_error": 0.0720465,
+              "rnn_share": 0.9562421033042876,
               "split": {
-                "cnn": 1500480,
-                "rnn": 497376,
-                "fc": 13629,
-                "total": 2011485
+                "cnn": 60480,
+                "rnn": 2050272,
+                "fc": 33341,
+                "total": 2144093
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "cnn",
+              "cnn_width": 0.25,
+              "hidden": 200,
+              "layers": 3,
+              "params": 1855357,
+              "relative_error": 0.0723215,
+              "rnn_share": 0.9507604196928139,
+              "split": {
+                "cnn": 60480,
+                "rnn": 1764000,
+                "fc": 30877,
+                "total": 1855357
               }
             }
           ]
@@ -749,91 +867,97 @@
         "lstm": {
           "rnn_type": "lstm",
           "frontend": "cnn",
-          "cnn_width": 0.5,
-          "hidden": 400,
-          "layers": 1,
-          "params": 1998445,
-          "relative_error": 0.0007775,
+          "cnn_width": 0.25,
+          "hidden": 180,
+          "layers": 3,
+          "params": 2003477,
+          "relative_error": 0.0017385,
+          "rnn_share": 0.9559381016103504,
           "split": {
-            "cnn": 240768,
-            "rnn": 1696000,
-            "fc": 61677,
-            "total": 1998445
+            "cnn": 60480,
+            "rnn": 1915200,
+            "fc": 27797,
+            "total": 2003477
           },
           "candidates": [
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 400,
-              "layers": 1,
-              "params": 1998445,
-              "relative_error": 0.0007775,
-              "split": {
-                "cnn": 240768,
-                "rnn": 1696000,
-                "fc": 61677,
-                "total": 1998445
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 1.0,
-              "hidden": 248,
-              "layers": 1,
-              "params": 2002941,
-              "relative_error": 0.0014705,
-              "split": {
-                "cnn": 960768,
-                "rnn": 1003904,
-                "fc": 38269,
-                "total": 2002941
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 216,
-              "layers": 2,
-              "params": 1995197,
-              "relative_error": 0.0024015,
-              "split": {
-                "cnn": 240768,
-                "rnn": 1721088,
-                "fc": 33341,
-                "total": 1995197
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 1.25,
-              "hidden": 88,
-              "layers": 2,
-              "params": 1990013,
-              "relative_error": 0.0049935,
-              "split": {
-                "cnn": 1500480,
-                "rnn": 475904,
-                "fc": 13629,
-                "total": 1990013
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 1.25,
-              "hidden": 72,
+              "cnn_width": 0.25,
+              "hidden": 180,
               "layers": 3,
-              "params": 1989725,
-              "relative_error": 0.0051375,
+              "params": 2003477,
+              "relative_error": 0.0017385,
+              "rnn_share": 0.9559381016103504,
               "split": {
-                "cnn": 1500480,
-                "rnn": 478080,
-                "fc": 11165,
-                "total": 1989725
+                "cnn": 60480,
+                "rnn": 1915200,
+                "fc": 27797,
+                "total": 2003477
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.25,
+              "hidden": 176,
+              "layers": 3,
+              "params": 1920877,
+              "relative_error": 0.0395615,
+              "rnn_share": 0.9543640743264665,
+              "split": {
+                "cnn": 60480,
+                "rnn": 1833216,
+                "fc": 27181,
+                "total": 1920877
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.25,
+              "hidden": 184,
+              "layers": 3,
+              "params": 2087869,
+              "relative_error": 0.0439345,
+              "rnn_share": 0.9574240529458505,
+              "split": {
+                "cnn": 60480,
+                "rnn": 1998976,
+                "fc": 28413,
+                "total": 2087869
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.25,
+              "hidden": 172,
+              "layers": 3,
+              "params": 1840069,
+              "relative_error": 0.0799655,
+              "rnn_share": 0.9526947087310312,
+              "split": {
+                "cnn": 60480,
+                "rnn": 1753024,
+                "fc": 26565,
+                "total": 1840069
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 0.25,
+              "hidden": 188,
+              "layers": 3,
+              "params": 2174053,
+              "relative_error": 0.0870265,
+              "rnn_share": 0.9588285106204862,
+              "split": {
+                "cnn": 60480,
+                "rnn": 2084544,
+                "fc": 29029,
+                "total": 2174053
               }
             }
           ]
@@ -842,17 +966,50 @@
           "rnn_type": "gru",
           "frontend": "pixel",
           "cnn_width": 0.0,
-          "hidden": 280,
-          "layers": 2,
-          "params": 2039037,
-          "relative_error": 0.0195185,
+          "hidden": 212,
+          "layers": 3,
+          "params": 2009413,
+          "relative_error": 0.0047065,
+          "rnn_share": 0.9837141493560557,
           "split": {
             "cnn": 0,
-            "rnn": 1995840,
-            "fc": 43197,
-            "total": 2039037
+            "rnn": 1976688,
+            "fc": 32725,
+            "total": 2009413
           },
           "candidates": [
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 212,
+              "layers": 3,
+              "params": 2009413,
+              "relative_error": 0.0047065,
+              "rnn_share": 0.9837141493560557,
+              "split": {
+                "cnn": 0,
+                "rnn": 1976688,
+                "fc": 32725,
+                "total": 2009413
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 276,
+              "layers": 2,
+              "params": 1983413,
+              "relative_error": 0.0082935,
+              "rnn_share": 0.9785314505854302,
+              "split": {
+                "cnn": 0,
+                "rnn": 1940832,
+                "fc": 42581,
+                "total": 1983413
+              }
+            },
             {
               "rnn_type": "gru",
               "frontend": "pixel",
@@ -861,6 +1018,7 @@
               "layers": 2,
               "params": 2039037,
               "relative_error": 0.0195185,
+              "rnn_share": 0.9788149994335561,
               "split": {
                 "cnn": 0,
                 "rnn": 1995840,
@@ -876,6 +1034,7 @@
               "layers": 3,
               "params": 1936557,
               "relative_error": 0.0317215,
+              "rnn_share": 0.9834195430343646,
               "split": {
                 "cnn": 0,
                 "rnn": 1904448,
@@ -891,41 +1050,12 @@
               "layers": 2,
               "params": 1928557,
               "relative_error": 0.0357215,
+              "rnn_share": 0.9782402075748863,
               "split": {
                 "cnn": 0,
                 "rnn": 1886592,
                 "fc": 41965,
                 "total": 1928557
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 216,
-              "layers": 3,
-              "params": 2083613,
-              "relative_error": 0.0418065,
-              "split": {
-                "cnn": 0,
-                "rnn": 2050272,
-                "fc": 33341,
-                "total": 2083613
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 512,
-              "layers": 1,
-              "params": 1854541,
-              "relative_error": 0.0727295,
-              "split": {
-                "cnn": 0,
-                "rnn": 1775616,
-                "fc": 78925,
-                "total": 1854541
               }
             }
           ]
@@ -936,95 +1066,105 @@
       "name": "4m",
       "target_m": 4.0,
       "target_params": 4000000,
+      "shared_cnn": {
+        "cnn_width": 1.25,
+        "layers": 3
+      },
       "matches": {
         "gru": {
           "rnn_type": "gru",
           "frontend": "cnn",
-          "cnn_width": 0.5,
-          "hidden": 288,
+          "cnn_width": 1.25,
+          "hidden": 220,
           "layers": 3,
-          "params": 4000397,
-          "relative_error": 9.925e-05,
+          "params": 3997557,
+          "relative_error": 0.00061075,
+          "rnn_share": 0.6161563174708954,
           "split": {
-            "cnn": 240768,
-            "rnn": 3715200,
-            "fc": 44429,
-            "total": 4000397
+            "cnn": 1500480,
+            "rnn": 2463120,
+            "fc": 33957,
+            "total": 3997557
           },
           "candidates": [
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 288,
+              "cnn_width": 1.25,
+              "hidden": 220,
               "layers": 3,
-              "params": 4000397,
-              "relative_error": 9.925e-05,
+              "params": 3997557,
+              "relative_error": 0.00061075,
+              "rnn_share": 0.6161563174708954,
               "split": {
-                "cnn": 240768,
-                "rnn": 3715200,
-                "fc": 44429,
-                "total": 4000397
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "cnn",
-              "cnn_width": 1.5,
-              "hidden": 384,
-              "layers": 1,
-              "params": 3993293,
-              "relative_error": 0.00167675,
-              "split": {
-                "cnn": 2160000,
-                "rnn": 1774080,
-                "fc": 59213,
-                "total": 3993293
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 376,
-              "layers": 2,
-              "params": 3989565,
-              "relative_error": 0.00260875,
-              "split": {
-                "cnn": 240768,
-                "rnn": 3690816,
-                "fc": 57981,
-                "total": 3989565
+                "cnn": 1500480,
+                "rnn": 2463120,
+                "fc": 33957,
+                "total": 3997557
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
               "cnn_width": 1.25,
-              "hidden": 496,
-              "layers": 1,
-              "params": 4011309,
-              "relative_error": 0.00282725,
+              "hidden": 224,
+              "layers": 3,
+              "params": 4080589,
+              "relative_error": 0.02014725,
+              "rnn_share": 0.6238158265877793,
               "split": {
                 "cnn": 1500480,
-                "rnn": 2434368,
-                "fc": 76461,
-                "total": 4011309
+                "rnn": 2545536,
+                "fc": 34573,
+                "total": 4080589
               }
             },
             {
               "rnn_type": "gru",
               "frontend": "cnn",
-              "cnn_width": 0.75,
-              "hidden": 272,
+              "cnn_width": 1.25,
+              "hidden": 216,
               "layers": 3,
-              "params": 4013293,
-              "relative_error": 0.00332325,
+              "params": 3915869,
+              "relative_error": 0.02103275,
+              "rnn_share": 0.6083063554986134,
               "split": {
-                "cnn": 540864,
-                "rnn": 3430464,
-                "fc": 41965,
-                "total": 4013293
+                "cnn": 1500480,
+                "rnn": 2382048,
+                "fc": 33341,
+                "total": 3915869
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "cnn",
+              "cnn_width": 1.25,
+              "hidden": 212,
+              "layers": 3,
+              "params": 3835525,
+              "relative_error": 0.04111875,
+              "rnn_share": 0.6002620241036103,
+              "split": {
+                "cnn": 1500480,
+                "rnn": 2302320,
+                "fc": 32725,
+                "total": 3835525
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "cnn",
+              "cnn_width": 1.25,
+              "hidden": 228,
+              "layers": 3,
+              "params": 4164965,
+              "relative_error": 0.04124125,
+              "rnn_share": 0.6312888583697582,
+              "split": {
+                "cnn": 1500480,
+                "rnn": 2629296,
+                "fc": 35189,
+                "total": 4164965
               }
             }
           ]
@@ -1033,90 +1173,96 @@
           "rnn_type": "lstm",
           "frontend": "cnn",
           "cnn_width": 1.25,
-          "hidden": 240,
-          "layers": 2,
-          "params": 4002797,
-          "relative_error": 0.00069925,
+          "hidden": 188,
+          "layers": 3,
+          "params": 3999077,
+          "relative_error": 0.00023075,
+          "rnn_share": 0.6175344960849716,
           "split": {
             "cnn": 1500480,
-            "rnn": 2465280,
-            "fc": 37037,
-            "total": 4002797
+            "rnn": 2469568,
+            "fc": 29029,
+            "total": 3999077
           },
           "candidates": [
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
               "cnn_width": 1.25,
-              "hidden": 240,
-              "layers": 2,
-              "params": 4002797,
-              "relative_error": 0.00069925,
+              "hidden": 188,
+              "layers": 3,
+              "params": 3999077,
+              "relative_error": 0.00023075,
+              "rnn_share": 0.6175344960849716,
               "split": {
                 "cnn": 1500480,
-                "rnn": 2465280,
-                "fc": 37037,
-                "total": 4002797
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 0.5,
-              "hidden": 248,
-              "layers": 3,
-              "params": 3989117,
-              "relative_error": 0.00272075,
-              "split": {
-                "cnn": 240768,
-                "rnn": 3710080,
-                "fc": 38269,
-                "total": 3989117
-              }
-            },
-            {
-              "rnn_type": "lstm",
-              "frontend": "cnn",
-              "cnn_width": 1.5,
-              "hidden": 320,
-              "layers": 1,
-              "params": 4016717,
-              "relative_error": 0.00417925,
-              "split": {
-                "cnn": 2160000,
-                "rnn": 1807360,
-                "fc": 49357,
-                "total": 4016717
+                "rnn": 2469568,
+                "fc": 29029,
+                "total": 3999077
               }
             },
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
               "cnn_width": 1.25,
-              "hidden": 416,
-              "layers": 1,
-              "params": 4020685,
-              "relative_error": 0.00517125,
+              "hidden": 192,
+              "layers": 3,
+              "params": 4095245,
+              "relative_error": 0.02381125,
+              "rnn_share": 0.6263654555466156,
               "split": {
                 "cnn": 1500480,
-                "rnn": 2456064,
-                "fc": 64141,
-                "total": 4020685
+                "rnn": 2565120,
+                "fc": 29645,
+                "total": 4095245
               }
             },
             {
               "rnn_type": "lstm",
               "frontend": "cnn",
-              "cnn_width": 0.75,
-              "hidden": 304,
-              "layers": 2,
-              "params": 4021741,
-              "relative_error": 0.00543525,
+              "cnn_width": 1.25,
+              "hidden": 184,
+              "layers": 3,
+              "params": 3904701,
+              "relative_error": 0.02382475,
+              "rnn_share": 0.6084481244530631,
               "split": {
-                "cnn": 540864,
-                "rnn": 3433984,
-                "fc": 46893,
-                "total": 4021741
+                "cnn": 1500480,
+                "rnn": 2375808,
+                "fc": 28413,
+                "total": 3904701
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 1.25,
+              "hidden": 180,
+              "layers": 3,
+              "params": 3812117,
+              "relative_error": 0.04697075,
+              "rnn_share": 0.5991001850153078,
+              "split": {
+                "cnn": 1500480,
+                "rnn": 2283840,
+                "fc": 27797,
+                "total": 3812117
+              }
+            },
+            {
+              "rnn_type": "lstm",
+              "frontend": "cnn",
+              "cnn_width": 1.25,
+              "hidden": 196,
+              "layers": 3,
+              "params": 4193205,
+              "relative_error": 0.04830125,
+              "rnn_share": 0.6349472539501407,
+              "split": {
+                "cnn": 1500480,
+                "rnn": 2662464,
+                "fc": 30261,
+                "total": 4193205
               }
             }
           ]
@@ -1125,17 +1271,50 @@
           "rnn_type": "gru",
           "frontend": "pixel",
           "cnn_width": 0.0,
-          "hidden": 304,
-          "layers": 3,
-          "params": 4056045,
-          "relative_error": 0.01401125,
+          "hidden": 396,
+          "layers": 2,
+          "params": 3986213,
+          "relative_error": 0.00344675,
+          "rnn_share": 0.9846819525198478,
           "split": {
             "cnn": 0,
-            "rnn": 4009152,
-            "fc": 46893,
-            "total": 4056045
+            "rnn": 3925152,
+            "fc": 61061,
+            "total": 3986213
           },
           "candidates": [
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 396,
+              "layers": 2,
+              "params": 3986213,
+              "relative_error": 0.00344675,
+              "rnn_share": 0.9846819525198478,
+              "split": {
+                "cnn": 0,
+                "rnn": 3925152,
+                "fc": 61061,
+                "total": 3986213
+              }
+            },
+            {
+              "rnn_type": "gru",
+              "frontend": "pixel",
+              "cnn_width": 0.0,
+              "hidden": 300,
+              "layers": 3,
+              "params": 3952277,
+              "relative_error": 0.01193075,
+              "rnn_share": 0.9882910534863827,
+              "split": {
+                "cnn": 0,
+                "rnn": 3906000,
+                "fc": 46277,
+                "total": 3952277
+              }
+            },
             {
               "rnn_type": "gru",
               "frontend": "pixel",
@@ -1144,6 +1323,7 @@
               "layers": 3,
               "params": 4056045,
               "relative_error": 0.01401125,
+              "rnn_share": 0.9884387377358979,
               "split": {
                 "cnn": 0,
                 "rnn": 4009152,
@@ -1159,6 +1339,7 @@
               "layers": 2,
               "params": 4064877,
               "relative_error": 0.01621925,
+              "rnn_share": 0.984826847159213,
               "split": {
                 "cnn": 0,
                 "rnn": 4003200,
@@ -1174,41 +1355,12 @@
               "layers": 2,
               "params": 3908317,
               "relative_error": 0.02292075,
+              "rnn_share": 0.9845342637252812,
               "split": {
                 "cnn": 0,
                 "rnn": 3847872,
                 "fc": 60445,
                 "total": 3908317
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 296,
-              "layers": 3,
-              "params": 3849853,
-              "relative_error": 0.03753675,
-              "split": {
-                "cnn": 0,
-                "rnn": 3804192,
-                "fc": 45661,
-                "total": 3849853
-              }
-            },
-            {
-              "rnn_type": "gru",
-              "frontend": "pixel",
-              "cnn_width": 0.0,
-              "hidden": 408,
-              "layers": 2,
-              "params": 4224509,
-              "relative_error": 0.05612725,
-              "split": {
-                "cnn": 0,
-                "rnn": 4161600,
-                "fc": 62909,
-                "total": 4224509
               }
             }
           ]

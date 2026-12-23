@@ -33,15 +33,20 @@ from research.common import (
     ctc_min_frames,
     exact_match,
     greedy_decode_frames,
+    set_deterministic,
 )
 from research.evaluate import RunNotFinished, evaluate_run, require_done
 from research.latency import benchmark_run, measure_latency
 from research.parameter_matcher import (
+    DEFAULT_HIDDENS,
+    MIN_RNN_SHARE,
     ParameterMatchError,
     build_budgets,
     count_model,
     load_budgets,
+    rnn_share,
     search_budget,
+    search_shared_budget,
 )
 from research.run_experiments import build_plan, record_run
 from research.train import build_dataset, run_training
@@ -112,6 +117,7 @@ def _train_tiny(tmp_path: Path, manifest_path: Path, *, seed=0, epochs=2, name="
     vocab = Vocabulary(manifest["vocab"]["chars"])
     config = _tiny_config(manifest_path, seed=seed, run_name=name)
     config["epochs"] = epochs
+    set_deterministic(seed)
     model = CRNN(len(vocab), hidden=config["hidden"], rnn_type=config["rnn_type"],
                  num_layers=config["layers"], cnn_width=config["cnn_width"])
     train_loader = DataLoader(train_ds, batch_size=2, shuffle=False, collate_fn=collate_lines)
@@ -193,18 +199,46 @@ def test_search_budget_respects_tolerance_and_raises():
                                      layers=(1, 2), cnn_widths=(0.5, 0.75, 1.0))
     assert best["relative_error"] <= 0.03 and best["params"] == candidates[0]["params"]
     assert {"hidden", "layers", "cnn_width", "split"} <= set(best)
+    assert rnn_share(best["split"]) >= MIN_RNN_SHARE - 1e-9
+    assert all(rnn_share(candidate["split"]) >= MIN_RNN_SHARE - 1e-9 for candidate in candidates)
     with pytest.raises(ParameterMatchError):
         search_budget(50_000_000, 76, "gru", hiddens=(16, 24), layers=(1,), cnn_widths=(0.25,))
+    # Tiny hidden sizes fail the RNN-share rule even if the total is close to the target.
+    with pytest.raises(ParameterMatchError):
+        search_budget(80_000, 76, "gru", hiddens=(16, 24), layers=(1,), cnn_widths=(0.25,))
     # Raw-pixel search works without any CNN width.
     raw, _ = search_budget(500_000, 76, "gru", frontend="pixel", hiddens=(240, 248), layers=(1,))
     assert raw["frontend"] == "pixel" and raw["cnn_width"] == 0.0 and raw["split"]["cnn"] == 0
+
+
+def test_shared_budget_gives_gru_and_lstm_one_cnn_width_and_layer_count():
+    shared = search_shared_budget(1_000_000, 76, hiddens=DEFAULT_HIDDENS)
+    gru, lstm = shared["matches"]["gru"], shared["matches"]["lstm"]
+    assert gru["cnn_width"] == lstm["cnn_width"] == shared["cnn_width"]
+    assert gru["layers"] == lstm["layers"] == shared["layers"]
+    assert gru["relative_error"] <= 0.03 and lstm["relative_error"] <= 0.03
+    for match in (gru, lstm):
+        assert rnn_share(match["split"]) >= MIN_RNN_SHARE - 1e-9
+        assert len(match["candidates"]) >= 2
+        for candidate in match["candidates"]:
+            assert (candidate["cnn_width"], candidate["layers"]) == (shared["cnn_width"], shared["layers"])
+            assert rnn_share(candidate["split"]) >= MIN_RNN_SHARE - 1e-9
+    # Only the hidden size differs between the two families' candidates.
+    assert {candidate["hidden"] for candidate in gru["candidates"]} != (
+        {candidate["hidden"] for candidate in lstm["candidates"]})
+    with pytest.raises(ParameterMatchError):
+        search_shared_budget(50_000_000, 76, hiddens=(16, 24), layers=(1,), cnn_widths=(0.25,))
 
 
 def test_matched_budgets_file_is_complete():
     document = load_budgets(REPO / "research" / "matched_budgets.json")
     assert [budget["name"] for budget in document["budgets"]] == ["0.5m", "1m", "2m", "4m"]
     assert document["vocab_size"] == len(CHARSET)
+    assert document["min_rnn_share"] == pytest.approx(MIN_RNN_SHARE)
     for budget in document["budgets"]:
+        gru, lstm = budget["matches"]["gru"], budget["matches"]["lstm"]
+        assert (gru["cnn_width"], gru["layers"]) == (lstm["cnn_width"], lstm["layers"])
+        assert budget["shared_cnn"] == {"cnn_width": gru["cnn_width"], "layers": gru["layers"]}
         for family in ("gru", "lstm", "raw_gru"):
             match = budget["matches"][family]
             assert match["relative_error"] <= document["tolerance"] + 1e-9
@@ -213,7 +247,13 @@ def test_matched_budgets_file_is_complete():
                 document["vocab_size"], rnn_type=match["rnn_type"], hidden=match["hidden"],
                 layers=match["layers"], cnn_width=match["cnn_width"], frontend=match["frontend"],
             )["total"]
+            assert rnn_share(match["split"]) >= MIN_RNN_SHARE - 1e-9
             assert len(match["candidates"]) >= 2
+            if family in ("gru", "lstm"):
+                for candidate in match["candidates"]:
+                    assert (candidate["cnn_width"], candidate["layers"]) == (
+                        gru["cnn_width"], gru["layers"])
+                    assert rnn_share(candidate["split"]) >= MIN_RNN_SHARE - 1e-9
     with pytest.raises(ParameterMatchError):
         build_budgets(targets_m=(500.0,), num_classes=76, hiddens=(16,), layers=(1,), cnn_widths=(0.25,))
 
@@ -317,10 +357,15 @@ def test_evaluate_refuses_unfinished_and_writes_per_line_outputs(tmp_path):
     summary = evaluate_run(run_dir)
     rows = [json.loads(line) for line in (run_dir / "test_predictions.jsonl").read_text().splitlines()]
     assert len(rows) == 3 and summary["lines"] == 3
-    assert {"line_id", "reference", "hypothesis", "cer", "exact_match"} <= set(rows[0])
-    assert {"cer", "exact_match", "params", "parameter_split", "vocab_size", "vocab"} <= set(summary)
+    assert {"line_id", "reference", "hypothesis", "cer", "exact_match", "confidence"} <= set(rows[0])
+    assert all(0.0 <= row["confidence"] <= 1.0 for row in rows)
+    assert {"cer", "wer", "exact_match", "mean_confidence", "params", "parameter_split",
+            "vocab_size", "vocab"} <= set(summary)
     assert summary["vocab_size"] == len(CHARSET)
     assert summary["cer"] == pytest.approx(np.mean([row["cer"] for row in rows]))
+    assert (run_dir / "test_metrics.json").exists()
+    assert not (run_dir / "test_summary.json").exists()
+    assert json.loads((run_dir / "test_metrics.json").read_text())["wer"] == pytest.approx(summary["wer"])
 
 
 def test_metric_helpers():
@@ -343,13 +388,34 @@ def test_experiment_plan_has_headline_ablations_and_seed_counts():
                       sweep_seeds=[0])
     headline = [entry for entry in plan if entry["subset"] == "headline"]
     sweep = [entry for entry in plan if entry["subset"] == "sweep"]
+    capacity = [entry for entry in plan if entry["subset"] == "capacity"]
     assert len(headline) == 4 * 4 * 5  # 4 budgets x (linear, gru, lstm, raw) x 5 seeds
     assert len(sweep) == 4 * 2 * (5 - 1)  # 4 budgets x 2 RNN types x 4 rival candidates
+    assert len(capacity) == 2 * 12 + 2 * 2  # 24 hidden x layers + 4 extra CNN widths
     families = {entry["family"] for entry in headline}
     assert families == {"linear", "gru", "lstm", "raw"}
     raw_entry = next(entry for entry in headline if entry["family"] == "raw")
     assert "--no-cnn" in raw_entry["extra"] and raw_entry["rnn_key"] == "raw_gru"
     assert all("--seed" in entry["extra"] for entry in plan)
+
+    capacity_grid = [entry for entry in capacity if "-w" not in entry["name"]]
+    capacity_widths = [entry for entry in capacity if "-w" in entry["name"]]
+    assert len(capacity_grid) == 24 and len(capacity_widths) == 4
+    assert {entry["family"] for entry in capacity} == {"gru", "lstm"}
+    assert {entry["dataset"] for entry in capacity} == {"iam"}
+    assert all("--budget" not in entry["extra"] for entry in capacity)
+    assert all("capacity" in entry["name"] for entry in capacity)
+    hidden_flags = {entry["extra"][entry["extra"].index("--hidden") + 1] for entry in capacity_grid}
+    layer_flags = {entry["extra"][entry["extra"].index("--layers") + 1] for entry in capacity_grid}
+    assert hidden_flags == {"64", "128", "256", "384"}
+    assert layer_flags == {"1", "2", "3"}
+    assert {entry["extra"][entry["extra"].index("--cnn-width") + 1] for entry in capacity_grid} == {"1.000"}
+    width_flags = {entry["extra"][entry["extra"].index("--cnn-width") + 1] for entry in capacity_widths}
+    assert width_flags == {"0.500", "1.500"}
+    no_capacity = build_plan(datasets=["iam"], budgets_path=REPO / "research" / "matched_budgets.json",
+                             runs_root=Path("runs/research"), headline_seeds=[0, 1, 2, 3, 4],
+                             sweep_seeds=[0], capacity=False)
+    assert len(no_capacity) == 80 + 32
 
 
 def test_record_run_appends_once_and_aggregation_statistics(tmp_path):
@@ -362,13 +428,16 @@ def test_record_run_appends_once_and_aggregation_statistics(tmp_path):
     record_run(run_b, results_csv, subset="headline")
     lines = results_csv.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 3  # header + two rows
-    assert "test_cer" in lines[0] and "cnn_params" in lines[0]
+    assert "test_cer" in lines[0] and "test_wer" in lines[0] and "cnn_params" in lines[0]
 
     runs = [aggregate_results.load_run(run_a), aggregate_results.load_run(run_b)]
     summary_rows = aggregate_results.summarise_runs(runs)
     assert len(summary_rows) == 1 and summary_rows[0]["seeds"] == 2
     assert summary_rows[0]["test_cer_mean"] == pytest.approx(
         np.mean([run["summary"]["cer"] for run in runs]))
+    assert summary_rows[0]["test_wer_mean"] == pytest.approx(
+        np.mean([run["summary"]["wer"] for run in runs]))
+    assert "test WER" in aggregate_results.format_summary(summary_rows)
 
     rows = aggregate_results.compare_sets([run_a], [run_b], n_boot=200)
     assert len(rows) == 1
@@ -378,6 +447,11 @@ def test_record_run_appends_once_and_aggregation_statistics(tmp_path):
     assert row["p_wilcoxon_holm"] == row["p_wilcoxon"]
     assert row["unit"] == "lines" and row["n_lines"] == 3
     assert "|" in aggregate_results.format_table(rows)
+
+    # Old runs that still use test_summary.json stay readable.
+    original_cer = runs[0]["summary"]["cer"]
+    (run_a / "test_metrics.json").rename(run_a / "test_summary.json")
+    assert aggregate_results.load_run(run_a)["summary"]["cer"] == pytest.approx(original_cer)
 
 
 def test_holm_and_bootstrap_helpers():
@@ -421,8 +495,18 @@ def test_latency_and_figures_on_finished_runs(tmp_path):
     make_figures.main(["--runs-root", str(tmp_path / "runs"), "--out", str(figures_out)])
     for name in ("cer_vs_params.png", "cer_vs_latency.png", "pareto_table.csv", "pareto_table.md",
                  "training_curves.png", "character_confusions.csv", "character_confusion.png",
-                 "qualitative_examples.md"):
+                 "qualitative_examples.md", "error_breakdown.csv", "error_breakdown.md",
+                 "error_breakdown.png", "cer_by_line_length.csv", "cer_by_line_length.png",
+                 "risk_coverage.csv", "risk_coverage.png"):
         assert (figures_out / name).exists(), name
+    breakdown = (figures_out / "error_breakdown.csv").read_text(encoding="utf-8")
+    assert "sub_rate" in breakdown.splitlines()[0] and "del_rate" in breakdown.splitlines()[0]
+    coverage = (figures_out / "risk_coverage.csv").read_text(encoding="utf-8").strip().splitlines()
+    assert len(coverage) > 1
+    assert make_figures.alignment_counts("abc", "axc") == (1, 0, 0)
+    assert make_figures.alignment_counts("abc", "abxc") == (0, 1, 0)
+    assert make_figures.alignment_counts("abc", "ac") == (0, 0, 1)
+    assert sum(make_figures.alignment_counts("ab", "cde")) == cer("ab", "cde") * len("ab")
     pareto = make_figures.pareto_frontier(
         [{"x": 1, "y": 0.5}, {"x": 2, "y": 0.4}, {"x": 3, "y": 0.6}], "x", "y")
     assert [item["x"] for item in pareto] == [1, 2]
@@ -436,6 +520,39 @@ def items_have_one_config(runs):
 # ──────────────────────────────────────────────────────────────────────────────
 # Distillation loss
 # ──────────────────────────────────────────────────────────────────────────────
+
+def test_cpu_training_is_reproducible_for_same_seed(tmp_path):
+    manifest_path = _write_manifest(tmp_path)
+    dir_a, done_a = _train_tiny(tmp_path, manifest_path, seed=11, epochs=2, name="repro-a")
+    dir_b, done_b = _train_tiny(tmp_path, manifest_path, seed=11, epochs=2, name="repro-b")
+    assert round(done_a["best_val_cer"], 3) == round(done_b["best_val_cer"], 3)
+    history_a = json.loads((dir_a / "history.json").read_text(encoding="utf-8"))["history"]
+    history_b = json.loads((dir_b / "history.json").read_text(encoding="utf-8"))["history"]
+    assert [row["val_cer"] for row in history_a] == [row["val_cer"] for row in history_b]
+    assert [row["train_loss"] for row in history_a] == [row["train_loss"] for row in history_b]
+    summary_a, summary_b = evaluate_run(dir_a), evaluate_run(dir_b)
+    assert round(summary_a["cer"], 3) == round(summary_b["cer"], 3)
+    assert round(summary_a["wer"], 3) == round(summary_b["wer"], 3)
+
+
+def test_distill_seed_loop_and_same_seed_gap_closure():
+    args = distill.parse_args(["--teacher", "runs/teacher", "--seeds", "0", "1",
+                               "--alphas", "0", "0.5", "--taus", "2"])
+    assert args.seeds == [0, 1]
+    default_args = distill.parse_args(["--teacher", "runs/teacher", "--seed", "3"])
+    assert default_args.seeds is None and default_args.seed == 3
+    rows = [
+        {"alpha": 0.0, "tau": 1.0, "seed": 0, "best_val_cer": 0.40},
+        {"alpha": 0.5, "tau": 2.0, "seed": 0, "best_val_cer": 0.30},
+        {"alpha": 0.0, "tau": 1.0, "seed": 1, "best_val_cer": 0.50},
+        {"alpha": 0.5, "tau": 2.0, "seed": 1, "best_val_cer": 0.26},
+    ]
+    distill.compute_gap_closures(rows, teacher_cer=0.20)
+    assert rows[1]["gap_closure"] == pytest.approx(0.5)   # (0.40 - 0.30) / (0.40 - 0.20)
+    assert rows[3]["gap_closure"] == pytest.approx(0.8)   # (0.50 - 0.26) / (0.50 - 0.20)
+    assert rows[0]["gap_closure"] == pytest.approx(0.0)
+    assert distill.STUDENT_CNN_INIT == "scratch"
+
 
 def test_distillation_loss_and_gap_closure():
     torch.manual_seed(0)

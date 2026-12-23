@@ -6,7 +6,14 @@ Outputs (in ``--out``, default ``figures/``):
 * ``pareto_table.csv`` and ``pareto_table.md`` listing Pareto-optimal configs;
 * ``training_curves.png`` (validation CER per epoch, best run per budget/family);
 * ``character_confusions.csv`` and ``character_confusion.png`` (top confusions);
-* ``qualitative_examples.md`` (success and failure line predictions).
+* ``qualitative_examples.md`` (success and failure line predictions);
+* ``error_breakdown.csv``, ``error_breakdown.md`` and ``error_breakdown.png``
+  (substitution, insertion and deletion rates per config);
+* ``cer_by_line_length.csv`` and ``cer_by_line_length.png`` (CER per reference
+  length bucket);
+* ``risk_coverage.csv`` and ``risk_coverage.png`` (CER on accepted lines vs review
+  rate = 1 - coverage, using the mean CTC confidence of each line; lines with high
+  confidence are accepted first).
 
 Usage:
     python -m research.make_figures --runs-root runs/research --out figures
@@ -24,12 +31,13 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from research.aggregate_results import (  # noqa: E402
+    budget_label,
     collect_finished_runs,
     config_key,
     load_run,
     run_family,
 )
-from research.common import read_json  # noqa: E402
+from research.common import levenshtein, read_json  # noqa: E402
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Aggregation helpers
@@ -57,7 +65,7 @@ def aggregate_configs(runs: list[dict]) -> list[dict]:
                 if cpu_rows:
                     latencies.append(float(cpu_rows[0]["median_ms"]))
         config = group["config"]
-        budget = config.get("budget") or "custom"
+        budget = budget_label(config)
         items.append({
             "key": key,
             "label": f"{budget} {group['family']} w{config.get('cnn_width')} "
@@ -167,7 +175,7 @@ def plot_training_curves(runs: list[dict], path: Path) -> None:
         if not history_path.exists():
             continue
         config = run["done"]["config"]
-        key = (config["dataset"], config.get("budget") or "custom", run_family(run))
+        key = (config["dataset"], budget_label(config), run_family(run))
         score = run["done"].get("best_val_cer", float("inf"))
         if key not in best or score < best[key][0]:
             best[key] = (score, run["dir"], history_path)
@@ -231,7 +239,7 @@ def primary_runs(runs: list[dict]) -> list[dict]:
         if not run["summary"] or not run["predictions"]:
             continue
         config = run["done"]["config"]
-        key = (config["dataset"], config.get("budget") or "custom", run_family(run))
+        key = (config["dataset"], budget_label(config), run_family(run))
         if key not in best or run["summary"]["cer"] < best[key]["summary"]["cer"]:
             best[key] = run
     return [best[key] for key in sorted(best, key=str)]
@@ -274,6 +282,233 @@ def write_confusions(runs: list[dict], out_dir: Path) -> list[tuple[str, str, in
     return top
 
 
+def _config_label(run: dict) -> tuple[str, str, str, str]:
+    """(label, dataset, budget, family) for one finished run."""
+    config = run["done"]["config"]
+    dataset, family = config["dataset"], run_family(run)
+    budget = budget_label(config)
+    label = (f"{budget} {family} w{config.get('cnn_width')} "
+             f"h{config.get('hidden')} l{config.get('layers')}")
+    return label, dataset, budget, family
+
+
+def alignment_counts(reference: str, hypothesis: str) -> tuple[int, int, int]:
+    """Levenshtein alignment counts: (substitutions, insertions, deletions)."""
+    rows, cols = len(reference), len(hypothesis)
+    dp = [[0] * (cols + 1) for _ in range(rows + 1)]
+    for i in range(rows + 1):
+        dp[i][0] = i
+    for j in range(cols + 1):
+        dp[0][j] = j
+    for i in range(1, rows + 1):
+        for j in range(1, cols + 1):
+            cost = 0 if reference[i - 1] == hypothesis[j - 1] else 1
+            dp[i][j] = min(dp[i - 1][j - 1] + cost, dp[i - 1][j] + 1, dp[i][j - 1] + 1)
+    substitutions = insertions = deletions = 0
+    i, j = rows, cols
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and dp[i][j] == dp[i - 1][j - 1] + (reference[i - 1] != hypothesis[j - 1]):
+            if reference[i - 1] != hypothesis[j - 1]:
+                substitutions += 1
+            i -= 1
+            j -= 1
+        elif i > 0 and dp[i][j] == dp[i - 1][j] + 1:
+            deletions += 1
+            i -= 1
+        else:
+            insertions += 1
+            j -= 1
+    return substitutions, insertions, deletions
+
+
+def write_error_breakdown(runs: list[dict], out_dir: Path) -> None:
+    """Write substitution, insertion and deletion rates per primary config."""
+    rows: list[dict] = []
+    for run in primary_runs(runs):
+        label, dataset, budget, family = _config_label(run)
+        substitutions = insertions = deletions = ref_chars = lines = 0
+        for row in run["predictions"]:
+            sub, ins, dele = alignment_counts(row["reference"], row["hypothesis"])
+            substitutions += sub
+            insertions += ins
+            deletions += dele
+            ref_chars += len(row["reference"])
+            lines += 1
+        denom = max(1, ref_chars)
+        rows.append({
+            "config": label, "dataset": dataset, "budget": budget, "family": family,
+            "lines": lines, "ref_chars": ref_chars,
+            "substitutions": substitutions, "insertions": insertions, "deletions": deletions,
+            "sub_rate": substitutions / denom, "ins_rate": insertions / denom,
+            "del_rate": deletions / denom,
+            "cer": (substitutions + insertions + deletions) / denom if ref_chars else 0.0,
+        })
+    fields = ["config", "dataset", "budget", "family", "lines", "ref_chars", "substitutions",
+              "insertions", "deletions", "sub_rate", "ins_rate", "del_rate", "cer"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    import csv
+
+    with (out_dir / "error_breakdown.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    lines_md = ["| config | substitutions | insertions | deletions | CER |",
+                "|---|---|---|---|---|"]
+    for row in rows:
+        lines_md.append(
+            f"| {row['config']} | {row['sub_rate']:.4f} ({row['substitutions']}) | "
+            f"{row['ins_rate']:.4f} ({row['insertions']}) | "
+            f"{row['del_rate']:.4f} ({row['deletions']}) | {row['cer']:.4f} |"
+        )
+    (out_dir / "error_breakdown.md").write_text("\n".join(lines_md) + "\n", encoding="utf-8")
+
+    fig, ax = plt.subplots(figsize=(max(6.0, 1.4 * len(rows) + 2), 4.5))
+    if not rows:
+        ax.text(0.5, 0.5, "no data", ha="center", va="center")
+    else:
+        xs = np.arange(len(rows))
+        sub = np.array([row["sub_rate"] for row in rows])
+        ins = np.array([row["ins_rate"] for row in rows])
+        dele = np.array([row["del_rate"] for row in rows])
+        ax.bar(xs, sub, label="substitution", color="#2563eb")
+        ax.bar(xs, ins, bottom=sub, label="insertion", color="#f59e0b")
+        ax.bar(xs, dele, bottom=sub + ins, label="deletion", color="#dc2626")
+        ax.set_xticks(xs, labels=[f"{row['budget']}\n{row['family']}" for row in rows], fontsize=7)
+        ax.set_ylabel("Error rate per reference character")
+        ax.legend(fontsize=8)
+    ax.set_title("Error breakdown (substitutions, insertions, deletions)")
+    fig.tight_layout()
+    fig.savefig(out_dir / "error_breakdown.png", dpi=150)
+    plt.close(fig)
+
+
+LINE_LENGTH_BUCKETS = (
+    (0, 10, "0-10"), (11, 20, "11-20"), (21, 30, "21-30"), (31, 40, "31-40"),
+    (41, 60, "41-60"), (61, 80, "61-80"), (81, None, "81+"),
+)
+
+
+def line_length_bucket(length: int) -> str:
+    for low, high, label in LINE_LENGTH_BUCKETS:
+        if length >= low and (high is None or length <= high):
+            return label
+    return LINE_LENGTH_BUCKETS[-1][2]
+
+
+def write_cer_by_line_length(runs: list[dict], out_dir: Path) -> None:
+    """Write corpus CER per reference-length bucket for every primary config."""
+    bucket_order = [label for _low, _high, label in LINE_LENGTH_BUCKETS]
+    rows: list[dict] = []
+    for run in primary_runs(runs):
+        label, dataset, budget, family = _config_label(run)
+        stats = {bucket: [0, 0, 0] for bucket in bucket_order}  # edits, chars, lines
+        for row in run["predictions"]:
+            bucket = line_length_bucket(len(row["reference"]))
+            stats[bucket][0] += levenshtein(row["reference"], row["hypothesis"])
+            stats[bucket][1] += len(row["reference"])
+            stats[bucket][2] += 1
+        for bucket in bucket_order:
+            edits, chars, lines = stats[bucket]
+            if lines == 0:
+                continue
+            rows.append({
+                "config": label, "dataset": dataset, "budget": budget, "family": family,
+                "bucket": bucket, "lines": lines, "ref_chars": chars,
+                "cer": edits / chars if chars else 0.0,
+            })
+    fields = ["config", "dataset", "budget", "family", "bucket", "lines", "ref_chars", "cer"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    import csv
+
+    with (out_dir / "cer_by_line_length.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    fig, ax = plt.subplots(figsize=(7.5, 4.8))
+    families = sorted({row["family"] for row in rows})
+    if not families:
+        ax.text(0.5, 0.5, "no data", ha="center", va="center")
+    else:
+        for family in families:
+            ys = []
+            for bucket in bucket_order:
+                values = [row["cer"] for row in rows if row["family"] == family and row["bucket"] == bucket]
+                ys.append(float(np.mean(values)) if values else np.nan)
+            ax.plot(range(len(bucket_order)), ys, marker="o", markersize=4, label=family)
+        ax.set_xticks(range(len(bucket_order)), labels=bucket_order)
+        ax.set_xlabel("Reference length (characters)")
+        ax.set_ylabel("Test CER (mean over primary configs)")
+        ax.grid(True, alpha=0.25)
+        ax.legend(fontsize=8)
+    ax.set_title("CER by line length")
+    fig.tight_layout()
+    fig.savefig(out_dir / "cer_by_line_length.png", dpi=150)
+    plt.close(fig)
+
+
+RISK_COVERAGE_LEVELS = tuple(round(0.1 * k, 1) for k in range(1, 11))
+
+
+def write_risk_coverage(runs: list[dict], out_dir: Path) -> None:
+    """Risk-coverage: CER on accepted lines vs review rate, sorted by CTC confidence.
+
+    Lines are accepted from the highest mean CTC confidence down. ``coverage`` is the
+    accepted fraction; ``review_rate = 1 - coverage`` is the fraction a human checks.
+    """
+    rows: list[dict] = []
+    curve_runs: dict[tuple, tuple[float, list[dict]]] = {}
+    for run in primary_runs(runs):
+        scored = [row for row in run["predictions"] if row.get("confidence") is not None]
+        if not scored:
+            continue
+        label, dataset, budget, family = _config_label(run)
+        ordered = sorted(scored, key=lambda row: -float(row["confidence"]))
+        total = len(ordered)
+        run_rows: list[dict] = []
+        for level in RISK_COVERAGE_LEVELS:
+            accepted = max(1, min(total, int(np.ceil(level * total))))
+            selection = ordered[:accepted]
+            edits = sum(levenshtein(row["reference"], row["hypothesis"]) for row in selection)
+            chars = sum(len(row["reference"]) for row in selection)
+            entry = {
+                "config": label, "dataset": dataset, "budget": budget, "family": family,
+                "coverage": accepted / total, "accepted_lines": accepted, "lines": total,
+                "cer": edits / chars if chars else 0.0,
+            }
+            rows.append(entry)
+            run_rows.append(entry)
+        full_cer = (run["summary"] or {}).get("cer", run_rows[-1]["cer"])
+        key = (dataset, family)
+        if key not in curve_runs or full_cer < curve_runs[key][0]:
+            curve_runs[key] = (full_cer, run_rows)
+    fields = ["config", "dataset", "budget", "family", "coverage", "accepted_lines", "lines", "cer"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    import csv
+
+    with (out_dir / "risk_coverage.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    fig, ax = plt.subplots(figsize=(7.5, 4.8))
+    if not curve_runs:
+        ax.text(0.5, 0.5, "no confidence values in predictions", ha="center", va="center")
+    else:
+        for key in sorted(curve_runs, key=str):
+            curve = sorted(curve_runs[key][1], key=lambda entry: 1.0 - entry["coverage"])
+            ax.plot([1.0 - entry["coverage"] for entry in curve], [entry["cer"] for entry in curve],
+                    marker="o", markersize=4, label=f"{key[0]} {key[1]}")
+        ax.set_xlabel("Review rate (1 - coverage)")
+        ax.set_ylabel("Test CER on accepted lines")
+        ax.grid(True, alpha=0.25)
+        ax.legend(fontsize=8)
+    ax.set_title("Risk-coverage (accept by CTC confidence)")
+    fig.tight_layout()
+    fig.savefig(out_dir / "risk_coverage.png", dpi=150)
+    plt.close(fig)
+
+
 def write_qualitative_examples(runs: list[dict], out_dir: Path, count: int = 5) -> None:
     usable = [run for run in runs if run["summary"] and run["predictions"]]
     if not usable:
@@ -313,7 +548,7 @@ def main(argv=None) -> None:
         return
     items = aggregate_configs(runs)
     if not items:
-        print("Finished runs exist but none has test_summary.json; run research.evaluate first.")
+        print("Finished runs exist but none has test_metrics.json; run research.evaluate first.")
         return
 
     params_frontier = pareto_frontier(items, "params")
@@ -329,6 +564,9 @@ def main(argv=None) -> None:
     write_pareto_table(items, args.out)
     plot_training_curves(runs, args.out / "training_curves.png")
     write_confusions(runs, args.out)
+    write_error_breakdown(runs, args.out)
+    write_cer_by_line_length(runs, args.out)
+    write_risk_coverage(runs, args.out)
     write_qualitative_examples(runs, args.out, count=args.examples)
     print(f"Wrote figures and tables to {args.out} from {len(runs)} finished runs "
           f"({len(items)} configs)")

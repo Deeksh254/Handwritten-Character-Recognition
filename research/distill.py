@@ -1,19 +1,28 @@
 """Knowledge distillation: frozen BiLSTM teacher -> BiGRU student with the same CNN.
 
-The student shares the teacher's CNN architecture, so teacher and student emit
-the same number of frames and the per-frame KL term is aligned one-to-one:
+The student shares the teacher's CNN architecture (same width, so teacher and
+student emit the same number of frames and the per-frame KL term is aligned
+one-to-one), but the student CNN is initialized from scratch (random init); the
+student does not copy the teacher's CNN weights. The scratch script records
+``student_cnn_init = "scratch"`` for every run.
 
     loss = (1 - alpha) * CTC(student, targets) + alpha * tau^2 * KL(teacher_tau || student_tau)
 
 on the logits of each valid frame. Alpha and tau are swept on validation CER.
-The scratch student (alpha = 0) is trained in the same sweep, and every result
-is reported as gap closure relative to the scratch student and the teacher:
+The scratch student (alpha = 0) is trained in the same sweep for every seed, and
+every result is reported as gap closure relative to the scratch student of the
+same seed and the teacher:
 
     gap_closure = (scratch_CER - student_CER) / (scratch_CER - teacher_CER)
 
 Run only after the teacher run is finished (it needs the teacher's done.json):
 
     python -m research.distill --teacher runs/research/iam-1m-lstm-s0 --epochs 20
+
+After the alpha/tau sweep, rerun the best pair over several seeds:
+
+    python -m research.distill --teacher runs/research/iam-1m-lstm-s0 \
+        --alphas 0 0.5 --taus 2 --seeds 0 1 2 3 4
 """
 from __future__ import annotations
 
@@ -40,9 +49,10 @@ from research.evaluate import RunNotFinished, evaluate_model_on_loader, require_
 from research.train import _count_masked, build_dataset, make_scheduler, save_checkpoint
 
 DISTILL_FIELDS = [
-    "run_name", "teacher", "alpha", "tau", "seed", "params", "best_val_cer", "val_exact_match",
-    "best_epoch", "training_seconds", "peak_gpu_memory_mb", "gap_closure", "out_dir",
+    "run_name", "teacher", "alpha", "tau", "seed", "student_cnn_init", "params", "best_val_cer",
+    "val_exact_match", "best_epoch", "training_seconds", "peak_gpu_memory_mb", "gap_closure", "out_dir",
 ]
+STUDENT_CNN_INIT = "scratch"
 DEFAULT_ALPHAS = (0.0, 0.3, 0.5, 0.7)
 DEFAULT_TAUS = (1.0, 2.0, 4.0)
 
@@ -80,6 +90,33 @@ def gap_closure(scratch_cer: float, student_cer: float, teacher_cer: float) -> f
     if denominator <= 0:
         return None
     return (float(scratch_cer) - float(student_cer)) / denominator
+
+
+def compute_gap_closures(rows: list[dict], teacher_cer: float) -> list[dict]:
+    """Add ``gap_closure`` to each row against the alpha=0 run of the same seed."""
+    scratch_by_seed = {
+        row["seed"]: row["best_val_cer"] for row in rows if float(row["alpha"]) == 0.0
+    }
+    for row in rows:
+        scratch_cer = scratch_by_seed.get(row["seed"])
+        row["gap_closure"] = (
+            gap_closure(scratch_cer, row["best_val_cer"], teacher_cer)
+            if scratch_cer is not None else None
+        )
+    return rows
+
+
+def _merge_existing_results(path: Path, rows: list[dict]) -> list[dict]:
+    """Keep earlier rows in the CSV and add or replace rows by run_name."""
+    existing: list[dict] = []
+    if path.exists() and path.stat().st_size > 0:
+        with path.open(newline="", encoding="utf-8") as stream:
+            existing = list(csv.DictReader(stream))
+    merged = {row["run_name"]: {key: row.get(key) for key in DISTILL_FIELDS} for row in existing}
+    for row in rows:
+        merged[row["run_name"]] = {key: row.get(key) for key in DISTILL_FIELDS}
+    order = list(dict.fromkeys([row["run_name"] for row in existing] + [row["run_name"] for row in rows]))
+    return [merged[name] for name in order]
 
 
 def run_distillation(teacher: nn.Module, student: nn.Module, train_loader: DataLoader,
@@ -205,6 +242,8 @@ def parse_args(argv=None):
     parser.add_argument("--scheduler", choices=["cosine", "onecycle", "none"], default="cosine")
     parser.add_argument("--augment", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seeds", type=int, nargs="+", default=None,
+                        help="seeds for the alpha/tau loop (default: only --seed)")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--max-train", type=int, default=None)
     parser.add_argument("--max-val", type=int, default=None)
@@ -226,16 +265,17 @@ def main(argv=None) -> None:
     manifest_path = args.manifest or teacher_cfg.get("manifest")
     height = int(teacher_cfg.get("height", 64))
 
-    set_deterministic(args.seed)
+    seeds = args.seeds if args.seeds else [args.seed]
+    set_deterministic(seeds[0])
     device = get_device(args.device)
     teacher, classes, _teacher_model_cfg = load_crnn(args.teacher / "best.pt", "cpu")
     vocab = Vocabulary("".join(classes))
     train_ds, manifest = build_dataset(dataset_name, "train", manifest_path=manifest_path,
                                        cache_dir=args.cache_dir, height=height, augment=args.augment,
-                                       seed=args.seed, max_lines=args.max_train)
+                                       seed=seeds[0], max_lines=args.max_train)
     val_ds, _ = build_dataset(dataset_name, "validation", manifest_path=manifest_path,
                               cache_dir=args.cache_dir, height=height, augment=False,
-                              seed=args.seed, max_lines=args.max_val)
+                              seed=seeds[0], max_lines=args.max_val)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,
                               collate_fn=collate_lines, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False,
@@ -248,64 +288,69 @@ def main(argv=None) -> None:
         "layers": args.student_layers or teacher_cfg["layers"],
         "cnn_width": args.cnn_width or teacher_cfg["cnn_width"],
         "cnn_arch": teacher_cfg.get("cnn_arch", "standard"),
+        "student_cnn_init": STUDENT_CNN_INIT,
         "input_height": height, "height": height, "budget": teacher_cfg.get("budget"),
         "teacher": str(args.teacher), "teacher_val_cer": teacher_done.get("best_val_cer"),
         "epochs": args.epochs, "batch_size": args.batch_size, "lr": args.lr,
         "weight_decay": args.weight_decay, "scheduler": args.scheduler,
-        "augment": bool(args.augment), "seed": args.seed,
+        "augment": bool(args.augment), "seed": seeds[0],
     }
     print(f"teacher {args.teacher.name}: val CER {teacher_done.get('best_val_cer'):.4f} | "
           f"vocab {len(vocab)} | train {len(train_ds)} / val {len(val_ds)} lines")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
-    for alpha in args.alphas:
-        for tau in ([1.0] if alpha == 0 else args.taus):
-            seed = args.seed
-            name = f"{args.teacher.name}-a{alpha:g}-t{tau:g}-s{seed}"
-            out_dir = args.out_dir / name
-            config = {**student_cfg, "alpha": alpha, "tau": tau, "run_name": name}
-            set_deterministic(seed)
-            student = CRNN(len(vocab), hidden=config["hidden"], rnn_type="gru",
-                           num_layers=config["layers"], cnn_width=config["cnn_width"],
-                           cnn_arch=config["cnn_arch"], input_height=height)
-            print(f"\n=== alpha {alpha:g}, tau {tau:g} -> {out_dir} ===")
-            done = run_distillation(teacher, student, train_loader, val_loader, vocab=vocab,
-                                    config=config, out_dir=out_dir, device=device,
-                                    epochs=args.epochs, alpha=alpha, tau=tau, lr=args.lr,
-                                    weight_decay=args.weight_decay, scheduler_name=args.scheduler)
-            rows.append({
-                "run_name": name, "teacher": args.teacher.name, "alpha": alpha, "tau": tau,
-                "seed": seed, "params": done["params_total"], "best_val_cer": done["best_val_cer"],
-                "best_epoch": done["best_epoch"], "training_seconds": done["training_seconds"],
-                "peak_gpu_memory_mb": done["peak_gpu_memory_mb"], "out_dir": str(out_dir),
-            })
+    for seed in seeds:
+        for alpha in args.alphas:
+            for tau in ([1.0] if alpha == 0 else args.taus):
+                name = f"{args.teacher.name}-a{alpha:g}-t{tau:g}-s{seed}"
+                out_dir = args.out_dir / name
+                config = {**student_cfg, "alpha": alpha, "tau": tau, "run_name": name, "seed": seed}
+                set_deterministic(seed)
+                # Student CNN is built from scratch (random init), never copied from the teacher.
+                student = CRNN(len(vocab), hidden=config["hidden"], rnn_type="gru",
+                               num_layers=config["layers"], cnn_width=config["cnn_width"],
+                               cnn_arch=config["cnn_arch"], input_height=height)
+                print(f"\n=== seed {seed}, alpha {alpha:g}, tau {tau:g} -> {out_dir} ===")
+                done = run_distillation(teacher, student, train_loader, val_loader, vocab=vocab,
+                                        config=config, out_dir=out_dir, device=device,
+                                        epochs=args.epochs, alpha=alpha, tau=tau, lr=args.lr,
+                                        weight_decay=args.weight_decay, scheduler_name=args.scheduler)
+                rows.append({
+                    "run_name": name, "teacher": args.teacher.name, "alpha": alpha, "tau": tau,
+                    "seed": seed, "student_cnn_init": STUDENT_CNN_INIT,
+                    "params": done["params_total"], "best_val_cer": done["best_val_cer"],
+                    "best_epoch": done["best_epoch"], "training_seconds": done["training_seconds"],
+                    "peak_gpu_memory_mb": done["peak_gpu_memory_mb"], "out_dir": str(out_dir),
+                })
 
-    scratch = next((row for row in rows if row["alpha"] == 0), None)
-    if scratch is None:
-        print("note: no alpha=0 run in this sweep; gap closure needs a scratch student")
     teacher_cer = float(teacher_done.get("best_val_cer", float("nan")))
-    for row in rows:
-        row["gap_closure"] = (
-            gap_closure(scratch["best_val_cer"], row["best_val_cer"], teacher_cer)
-            if scratch is not None else None
-        )
+    compute_gap_closures(rows, teacher_cer)
+    missing_scratch = sorted({row["seed"] for row in rows if row["gap_closure"] is None and row["alpha"] != 0})
+    if missing_scratch:
+        print(f"note: no alpha=0 run for seed(s) {missing_scratch}; gap closure is empty there")
     results_csv = args.out_dir / "distill_results.csv"
+    merged_rows = _merge_existing_results(results_csv, rows)
     with results_csv.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=DISTILL_FIELDS, extrasaction="ignore")
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(merged_rows)
+    scratch_by_seed = {row["seed"]: row["best_val_cer"] for row in rows if row["alpha"] == 0}
     summary = {
         "teacher": args.teacher.name, "teacher_val_cer": teacher_cer,
-        "scratch_val_cer": scratch["best_val_cer"] if scratch else None,
-        "student_config": {key: student_cfg[key] for key in ("hidden", "layers", "cnn_width", "cnn_arch")},
+        "scratch_val_cer": scratch_by_seed,
+        "seeds": list(seeds),
+        "student_cnn_init": STUDENT_CNN_INIT,
+        "gap_closure_note": "relative to the alpha=0 run of the same seed",
+        "student_config": {key: student_cfg[key] for key in ("hidden", "layers", "cnn_width", "cnn_arch",
+                                                            "student_cnn_init")},
         "rows": rows,
     }
     write_json(args.out_dir / "distill_summary.json", summary)
-    print("\n| alpha | tau | val CER | gap closure |\n|---|---|---|---|")
+    print("\n| seed | alpha | tau | val CER | gap closure |\n|---|---|---|---|---|")
     for row in rows:
         closure = "—" if row["gap_closure"] is None else f"{row['gap_closure']:.2%}"
-        print(f"| {row['alpha']:g} | {row['tau']:g} | {row['best_val_cer']:.4f} | {closure} |")
+        print(f"| {row['seed']} | {row['alpha']:g} | {row['tau']:g} | {row['best_val_cer']:.4f} | {closure} |")
     print(f"\nTeacher val CER: {teacher_cer:.4f} | results: {results_csv}")
 
 
