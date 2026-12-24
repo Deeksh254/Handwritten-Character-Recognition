@@ -59,6 +59,14 @@ Notes: the full-width CNN alone is 960,768 parameters, so `--cnn-width` is requi
 reach the smaller budgets. `CNN + linear` keeps the budget's CNN width with `--rnn none`.
 Regenerate the file with `python -m research.parameter_matcher`.
 
+**Capacity trend caveat.** Within one budget the GRU-vs-LSTM comparison is clean,
+because both families share the same CNN width and layer count. Between budgets the
+CNN changes too (for example width 0.25 with 3 layers at 2M, width 1.25 with 3 layers
+at 4M). Do not read a capacity trend across the matched-budget series. For the
+question "does the advantage depend on capacity", use only the fixed-CNN capacity
+sweep (width 1.0 hidden x layers grid, plus the width-only points), and state this in
+the paper.
+
 ## Setup
 
 ```bash
@@ -160,7 +168,9 @@ python -m research.latency --run runs/research/iam-1m-gru-s0 --also-cuda
 - `research/aggregate_results.py` — mean ± std per config (CER, WER, exact match,
   latency); paired bootstrap over test lines (95 % CI, p-value), Wilcoxon signed-rank
   over writers if present else lines, Holm correction across budgets; `compare` builds a
-  comparison table for two result folders. Capacity runs are labelled `capacity`.
+  comparison table for two result folders. The `summary` command overwrites
+  `results/summary.csv` on every run, so reruns do not create duplicate rows. Capacity
+  runs are labelled `capacity`.
 - `research/make_figures.py` — CER vs parameters and CER vs latency with Pareto
   frontiers (all finished configs, including the capacity and CNN-width points), Pareto
   table, training curves, character confusions, qualitative examples, **error breakdown**
@@ -197,10 +207,10 @@ runs/research/
     ├── test_metrics.json            after evaluate: CER, WER, exact match, mean confidence,
     │                                params, vocabulary
     └── latency.json                 after latency: CPU (and optional GPU) timings
-results/
-├── summary.csv                      after aggregate_results summary (includes test WER)
+results/                             generated outputs; NOT ignored, commit the final files
+├── summary.csv                      after aggregate_results summary (overwritten each run, includes test WER)
 └── statistics.csv / statistics.json after aggregate_results tests
-figures/                             after make_figures
+figures/                             generated outputs; NOT ignored, commit the final files
 ├── cer_vs_params.png, cer_vs_latency.png
 ├── pareto_table.csv / pareto_table.md
 ├── training_curves.png
@@ -211,11 +221,14 @@ figures/                             after make_figures
 └── qualitative_examples.md
 runs/research/distill/               after distill: per (seed, alpha, tau) run folders,
                                      distill_results.csv, distill_summary.json
-data/manifests/                      cached split/vocabulary JSON (ignored by Git)
+data/manifests/                      cached split/vocabulary JSON; NOT ignored (the rest of data/ is)
 ```
 
 Runs without `done.json` (crashed or half-finished) are ignored by evaluation,
-aggregation and figures.
+aggregation and figures. The cached `data/manifests/*.json` files hold text only (no
+images), so they are small and meant to be committed as the fixed split definition;
+check their size before committing. The `results/` and `figures/` folders are not
+ignored either, so the final summary tables, statistics and figures can be committed.
 
 **Status:** all code paths are tested on tiny offline fixtures
 (`tests/test_research_pipeline.py`: 19 passed, 1 skipped when `runs/crnn/best.pt` is

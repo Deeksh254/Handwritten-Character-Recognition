@@ -24,7 +24,12 @@ size, and keep the RNN at 40 % or more of the model parameters.
 3. **Capacity sweep.** Fixed CNN width 1.0: hidden {64, 128, 256, 384} × layers
    {1, 2, 3} for GRU and LSTM (24 runs), plus CNN widths {0.5, 1.0, 1.5} at
    hidden 128, layers 2 (width 1.0 is the grid point; 2 extra widths × 2 families
-   = 4 runs). One seed; feeds the Pareto plots.
+   = 4 runs). One seed; feeds the Pareto plots. **This fixed-CNN sweep is the evidence
+   for the capacity question.** Within one matched budget, GRU and LSTM share the CNN
+   width and layer count, so that comparison is clean. Across matched budgets the CNN
+   width and layers differ (for example width 0.25, 3 layers at 2M; width 1.25,
+   3 layers at 4M), so a trend across budgets mixes RNN size with CNN changes; the
+   paper must say this and must not use it as a capacity trend.
 4. **Error analysis.** Substitution / insertion / deletion rates, CER by
    reference length, and risk–coverage curves (CER on accepted lines vs review
    rate, accepting lines from the highest mean CTC confidence).
@@ -49,6 +54,9 @@ size, and keep the RNN at 40 % or more of the model parameters.
   test lines. NorHand splits are document-level, not writer-independent.
 - No broad hyperparameter search beyond the capacity sweep; no language model or
   post-processing.
+- No capacity claim from the matched-budget series across budgets: CNN width and
+  layers change between budgets. Only the fixed-CNN capacity sweep supports
+  capacity-dependence claims, and the paper must state this limitation.
 
 ## Venue
 

@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import wilcoxon
 
-from research.common import append_csv, read_json, write_json
+from research.common import read_json, write_json
 from research.evaluate import RunNotFinished, metrics_path, require_done
 
 N_BOOTSTRAP = 2000
@@ -404,7 +404,7 @@ def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    summary = subparsers.add_parser("summary", help="mean ± std per finished config")
+    summary = subparsers.add_parser("summary", help="overwrite summary CSV with mean ± std per finished config")
     summary.add_argument("--runs-root", type=Path, default=Path("runs/research"))
     summary.add_argument("--out", type=Path, default=Path("results/summary.csv"))
 
@@ -427,17 +427,13 @@ def main(argv=None) -> None:
         if args.command == "summary":
             runs = [load_run(path) for path in collect_finished_runs(args.runs_root)]
             rows = summarise_runs(runs)
-            for row in rows:
-                append_csv(args.out, row, SUMMARY_FIELDS)
+            _write_csv(args.out, rows, SUMMARY_FIELDS)
             print(format_summary(rows))
             print(f"\n{len(rows)} configs from {len(runs)} finished runs -> {args.out}")
         elif args.command == "tests":
             runs = [load_run(path) for path in collect_finished_runs(args.runs_root)]
             rows = pairwise_budget_tests(runs, n_boot=args.n_boot, seed=args.seed)
             if rows:
-                args.out.parent.mkdir(parents=True, exist_ok=True)
-                from research.common import append_csv as _append  # noqa: F401
-
                 _write_csv(args.out, rows, COMPARISON_FIELDS)
                 write_json(args.json_out, {"rows": rows})
             print(format_table(rows) if rows else "No comparable finished runs found.")

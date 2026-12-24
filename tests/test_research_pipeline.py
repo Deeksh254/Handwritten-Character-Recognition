@@ -439,6 +439,15 @@ def test_record_run_appends_once_and_aggregation_statistics(tmp_path):
         np.mean([run["summary"]["wer"] for run in runs]))
     assert "test WER" in aggregate_results.format_summary(summary_rows)
 
+    # The summary command overwrites its CSV, so reruns do not add duplicate rows.
+    summary_csv = tmp_path / "results" / "summary.csv"
+    aggregate_results.main(["summary", "--runs-root", str(tmp_path / "runs"), "--out", str(summary_csv)])
+    first_summary = summary_csv.read_text(encoding="utf-8")
+    aggregate_results.main(["summary", "--runs-root", str(tmp_path / "runs"), "--out", str(summary_csv)])
+    second_summary = summary_csv.read_text(encoding="utf-8")
+    assert second_summary == first_summary
+    assert len(second_summary.strip().splitlines()) == 2  # header + one config row
+
     rows = aggregate_results.compare_sets([run_a], [run_b], n_boot=200)
     assert len(rows) == 1
     row = rows[0]
